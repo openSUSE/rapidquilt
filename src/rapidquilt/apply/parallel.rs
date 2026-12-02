@@ -55,7 +55,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use colored::*;
 use anyhow::{Context, Error, Result};
 use seahash;
 use rayon;

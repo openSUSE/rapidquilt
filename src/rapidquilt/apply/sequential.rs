@@ -7,7 +7,6 @@
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
 
-use colored::*;
 use anyhow::{Context, Error, Result};
 use seahash;
 
