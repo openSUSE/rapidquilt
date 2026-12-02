@@ -1,0 +1,11 @@
+This patch appends to an empty file, but if the file does not exist,
+it will be silently created. The file would be truncated to zero
+length if it were reverse-applied.
+
+--- a/appended
++++ b/appended
+@@ -0,0 +1,4 @@
++This file
++was empty.
++But it now contains
++A FEW LINES.

@@ -1,0 +1,10 @@
+This is a "true" creation patch. The file would be removed if it were
+reverse-applied.
+
+--- /dev/null
++++ b/created
+@@ -0,0 +1,4 @@
++This file
++was empty.
++But it now contains
++A FEW LINES.
