@@ -22,7 +22,7 @@ pub trait UnifiedPatchRejWriter {
     fn write_rej_to<W: Write>(&self, writer: &mut W, report: &FilePatchApplyReport) -> Result<(), io::Error>;
 }
 
-impl<Line> UnifiedPatchHunkHeaderWriter for Hunk<'_, Line> {
+impl UnifiedPatchHunkHeaderWriter for TextHunk<'_> {
     fn write_header_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         let add_count = self.add.content.len();
         let remove_count = self.remove.content.len();
@@ -109,7 +109,7 @@ impl<'a> UnifiedPatchHunkWriter for TextHunk<'a> {
 }
 
 
-fn write_file_patch_header_to<'a, W: Write>(filepatch: &FilePatch<'a, &'a [u8]>, writer: &mut W) -> Result<(), io::Error> {
+fn write_file_patch_header_to<'a, W: Write>(filepatch: &TextFilePatch<'a>, writer: &mut W) -> Result<(), io::Error> {
     // TODO: Currently we are writing patches with `strip` level 0, which is exactly
     //       what we need for .rej files. But we could add option to configure it?
 
@@ -178,7 +178,7 @@ fn write_file_patch_header_to<'a, W: Write>(filepatch: &FilePatch<'a, &'a [u8]>,
     Ok(())
 }
 
-impl<'a> UnifiedPatchWriter for FilePatch<'a, &'a [u8]> {
+impl<'a> UnifiedPatchWriter for TextFilePatch<'a> {
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         write_file_patch_header_to(self, writer)?;
 
@@ -190,7 +190,7 @@ impl<'a> UnifiedPatchWriter for FilePatch<'a, &'a [u8]> {
     }
 }
 
-impl<'a> UnifiedPatchRejWriter for FilePatch<'a, &'a [u8]> {
+impl<'a> UnifiedPatchRejWriter for TextFilePatch<'a> {
     fn write_rej_to<W: Write>(&self, writer: &mut W, report: &FilePatchApplyReport) -> Result<(), io::Error> {
         if report.ok() {
             return Ok(())
@@ -208,7 +208,7 @@ impl<'a> UnifiedPatchRejWriter for FilePatch<'a, &'a [u8]> {
     }
 }
 
-impl<'a> UnifiedPatchWriter for Patch<'a, &'a [u8]> {
+impl<'a> UnifiedPatchWriter for TextPatch<'a> {
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         writer.write_all(self.header)?;
 

@@ -4,22 +4,14 @@
 //! applying them on `ModifiedFile`s.
 //!
 //! The hierarchy is:
-//! Top: `Patch`              ... a single "blabla.patch" file
-//!   Has many: `FilePatch`   ... a part of patch that changes single file
-//!     Has many: `Hunk`      ... a single hunk
-//!       Has two: `HunkPart` ... one for content to be added, one to be removed
-//!         Has many: `Line`  ... a line
+//! Top: `TextPatch`            ... a single "blabla.patch" file
+//!   Has many: `TextFilePatch` ... a part of patch that changes single file
+//!     Has many: `TextHunk`    ... a single hunk
+//!       Has two: `HunkPart`   ... one for content to be added, one to be removed
+//!         Has many: `Line`    ... a line
 //!
-//! All structures are generic over the representation of line. Currently used
-//! ones are:
-//!
-//! * `Line = &[u8]`: The line is a slice of some external buffer. This is how
-//!                   patches come from parser.
-//!                   Type aliases `TextPatch`, `TextFilePatch` and `TextHunk`
-//!                   can be used as shortcut.
-//!
-//! Other line representations would be possible, for example one where
-//! `Line = String` for a patch that owns its data.
+//! `Line` is an alias for `&[u8]`: The line is a slice of the raw patch file
+//! content (passed as an argument to the parser).
 //!
 //! Hunks are not represented using remove-lines, add-lines and context-lines,
 //! but only using remove-lines and add-lines. Every context-line is used as
@@ -41,13 +33,15 @@ use crate::modified_file::ModifiedFile;
 pub mod unified;
 
 
-type ContentVec<Line> = Vec<Line>;
+type Line<'a> = &'a [u8];
+
+type ContentVec<'a> = Vec<Line<'a>>;
 
 /// This is part of hunk representing the lines to be added or removed together
 /// with the target line.
 #[derive(Clone, Debug)]
-pub struct HunkPart<Line> {
-    pub content: ContentVec<Line>,
+pub struct HunkPart<'a> {
+    pub content: ContentVec<'a>,
 
     /// Numbered from zero.
     pub target_line: usize,
@@ -68,11 +62,11 @@ pub enum HunkPosition {
 
 /// Represents single hunk from a patch
 #[derive(Clone, Debug)]
-pub struct Hunk<'a, Line> {
+pub struct TextHunk<'a> {
     /// Content to be removed from the file (including context)
-    pub remove: HunkPart<Line>,
+    pub remove: HunkPart<'a>,
     /// Content to be added to the file (including context)
-    pub add: HunkPart<Line>,
+    pub add: HunkPart<'a>,
 
     /// How many lines at start of both `remove` and `add` are actually context
     /// lines. (Useful for fuzzy patching.)
@@ -86,7 +80,7 @@ pub struct Hunk<'a, Line> {
     pub function: &'a [u8],
 }
 
-impl<'a, Line> Hunk<'a, Line> {
+impl<'a> TextHunk<'a> {
     /// Create new hunk for given parameters.
     pub fn new(remove_line: usize, add_line: usize, function: &'a [u8]) -> Self {
         Self {
@@ -114,17 +108,15 @@ impl<'a, Line> Hunk<'a, Line> {
     }
 
     pub fn view<'hunk>(&'hunk self, direction: PatchDirection, fuzz: usize)
-           -> HunkView<'a, 'hunk, Line>
+           -> TextHunkView<'a, 'hunk>
     {
-        HunkView::new(self, direction, fuzz)
+        TextHunkView::new(self, direction, fuzz)
     }
 }
 
-pub type TextHunk<'a> = Hunk<'a, &'a [u8]>;
-
 #[derive(Clone, Debug)]
-pub struct HunkView<'a, 'hunk, Line> {
-    hunk: &'hunk Hunk<'a, Line>,
+pub struct TextHunkView<'a, 'hunk> {
+    hunk: &'hunk TextHunk<'a>,
 
     fuzz: usize,
     prefix_fuzz: usize,
@@ -133,8 +125,8 @@ pub struct HunkView<'a, 'hunk, Line> {
     direction: PatchDirection,
 }
 
-impl<'a, 'hunk, Line> HunkView<'a, 'hunk, Line> {
-    pub fn new(hunk: &'hunk Hunk<'a, Line>, direction: PatchDirection, fuzz: usize) -> Self {
+impl<'a, 'hunk> TextHunkView<'a, 'hunk> {
+    pub fn new(hunk: &'hunk TextHunk<'a>, direction: PatchDirection, fuzz: usize) -> Self {
         // If the `prefix_context` and `suffix_context` are equal, then `fuzz` needs to be subtracted
         // from both of them equally. So `fuzz` just turns into `prefix_fuzz` and `suffix_fuzz`.
         //
@@ -159,7 +151,7 @@ impl<'a, 'hunk, Line> HunkView<'a, 'hunk, Line> {
         }
     }
 
-    pub fn with_no_suffix(hunk: &'hunk Hunk<'a, Line>, direction: PatchDirection, fuzz: usize) -> Self {
+    pub fn with_no_suffix(hunk: &'hunk TextHunk<'a>, direction: PatchDirection, fuzz: usize) -> Self {
 	let remaining_context = max(hunk.prefix_context, hunk.suffix_context).saturating_sub(fuzz);
 	let prefix_fuzz = hunk.prefix_context.saturating_sub(remaining_context);
 
@@ -172,26 +164,26 @@ impl<'a, 'hunk, Line> HunkView<'a, 'hunk, Line> {
 	}
     }
 
-    fn remove_part(&self) -> &HunkPart<Line> {
+    fn remove_part(&self) -> &HunkPart<'a> {
         match self.direction {
             PatchDirection::Forward => &self.hunk.remove,
             PatchDirection::Revert => &self.hunk.add,
         }
     }
 
-    fn add_part(&self) -> &HunkPart<Line> {
+    fn add_part(&self) -> &HunkPart<'a> {
         match self.direction {
             PatchDirection::Forward => &self.hunk.add,
             PatchDirection::Revert => &self.hunk.remove,
         }
     }
 
-    pub fn remove_content(&self) -> &[Line] {
+    pub fn remove_content(&self) -> &[Line<'a>] {
         &self.remove_part().content[self.prefix_fuzz..(self.remove_part().content.len() - self.suffix_fuzz)]
     }
     pub fn remove_target_line(&self) -> usize { self.remove_part().target_line.saturating_add(self.prefix_fuzz) }
 
-    pub fn add_content(&self) -> &[Line] {
+    pub fn add_content(&self) -> &[Line<'a>] {
         &self.add_part().content[self.prefix_fuzz..(self.add_part().content.len() - self.suffix_fuzz)]
     }
     pub fn add_target_line(&self) -> usize { self.add_part().target_line.saturating_add(self.prefix_fuzz) }
@@ -221,8 +213,6 @@ impl<'a, 'hunk, Line> HunkView<'a, 'hunk, Line> {
 
     pub fn fuzz(&self) -> usize { self.fuzz }
 }
-
-pub type TextHunkView<'a, 'hunk> = HunkView<'a, 'hunk, &'a [u8]>;
 
 /// Whether the `FilePatch` is creating, deleting or modifying existing file.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -466,12 +456,12 @@ impl FilePatchApplyReport {
     pub fn max_fuzz(&self) -> usize { self.max_fuzz }
 }
 
-pub type HunksVec<'a, Line> = Vec<Hunk<'a, Line>>;
+pub type HunksVec<'a> = Vec<TextHunk<'a>>;
 
 /// This represents all changes done to single file.
 #[derive(Builder, Clone, Debug)]
 #[builder(pattern = "owned")] // The pattern = "owned" is important to prevent clone in the final build function!
-pub struct FilePatch<'a, Line> {
+pub struct TextFilePatch<'a> {
     /// Does it create, delete or modify a file?
     kind: FilePatchKind,
 
@@ -507,10 +497,10 @@ pub struct FilePatch<'a, Line> {
     new_hash: Option<&'a [u8]>,
 
     #[builder(default)]
-    hunks: HunksVec<'a, Line>,
+    hunks: HunksVec<'a>,
 }
 
-impl<'a, Line> FilePatch<'a, Line> {
+impl<'a> TextFilePatch<'a> {
     pub fn kind(&self) -> FilePatchKind { self.kind }
 
     pub fn old_filename(&self) -> Option<&Cow<'a, Path>> { self.old_filename.as_ref() }
@@ -527,7 +517,7 @@ impl<'a, Line> FilePatch<'a, Line> {
     pub fn old_hash(&self) -> Option<&[u8]> { self.old_hash }
     pub fn new_hash(&self) -> Option<&[u8]> { self.new_hash }
 
-    pub fn hunks(&self) -> &[Hunk<'a, Line>] { &self.hunks }
+    pub fn hunks(&self) -> &[TextHunk<'a>] { &self.hunks }
 
     /// Strip the leading path from the filename and new_filename
     pub fn strip(&mut self, strip: usize) {
@@ -560,14 +550,9 @@ impl<'a, Line> FilePatch<'a, Line> {
     /// Return the maximum fuzz that can be applied to this file patch. Applying
     /// more has no effect because there would be no more context lines to ignore.
     pub fn max_useable_fuzz(&self) -> usize {
-        self.hunks.iter().map(Hunk::max_useable_fuzz).max().unwrap_or(0)
+        self.hunks.iter().map(TextHunk::max_useable_fuzz).max().unwrap_or(0)
     }
-}
 
-pub type TextFilePatch<'a> = FilePatch<'a, &'a [u8]>;
-pub type TextFilePatchBuilder<'a> = FilePatchBuilder<'a, &'a [u8]>;
-
-impl<'a> TextFilePatch<'a> {
     /// Apply (or revert - based on `direction`) this patch to the `modified_file` using the given `max_fuzz`.
     pub fn apply(&self,
                  modified_file: &mut ModifiedFile<'a>,
@@ -829,7 +814,7 @@ Apply report:
 		};
 
             // Attempt to apply the hunk ignoring trailing context...
-            let hunk_view = HunkView::with_no_suffix(hunk, direction, fuzz);
+            let hunk_view = TextHunkView::with_no_suffix(hunk, direction, fuzz);
 
             let hunk_report = try_apply_hunk(&hunk_view, modified_file,
 					     rollback_line + hunk_view.prefix_fuzz, false, 0);
@@ -845,16 +830,14 @@ Apply report:
 
 /// A single patch file
 #[derive(Clone, Debug)]
-pub struct Patch<'a, Line> {
+pub struct TextPatch<'a> {
     /// All "garbage" lines preceding the first FilePatch.
     /// These lines include the final new line character.
     pub header: &'a [u8],
 
     /// All FilePatches included in the patch file
-    pub file_patches: Vec<FilePatch<'a, Line>>,
+    pub file_patches: Vec<TextFilePatch<'a>>,
 
     /// Warnings from parser
     pub warnings: Vec<String>,
 }
-
-pub type TextPatch<'a> = Patch<'a, &'a [u8]>;

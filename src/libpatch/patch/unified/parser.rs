@@ -783,7 +783,7 @@ impl<'a> InputParser<'a> {
             .map_err(|err| if err == NoMatch { err }
                      else { BadHunkHeader(errloc) })?;
 
-        let mut hunk = Hunk::new(
+        let mut hunk = TextHunk::new(
             header.remove_line.saturating_sub(1),
             header.add_line.saturating_sub(1),
             header.function
@@ -843,8 +843,8 @@ impl<'a> InputParser<'a> {
         Ok(hunk)
     }
 
-    pub fn take_hunks(&mut self) -> Result<HunksVec<'a, &'a [u8]>, ErrorBuilder<'a>> {
-        let mut hunks = HunksVec::<&[u8]>::new();
+    pub fn take_hunks(&mut self) -> Result<HunksVec<'a>, ErrorBuilder<'a>> {
+        let mut hunks = HunksVec::new();
         loop {
             match self.take_hunk() {
                 Ok(hunk) => hunks.push(hunk),
@@ -1537,7 +1537,7 @@ xxxxx
 #[cfg(test)]
 #[test]
 fn test_parse_hunks() {
-    fn parse_hunks(input: &[u8]) -> Result<(&[u8], HunksVec<'_, &[u8]>), ErrorBuilder<'_>> {
+    fn parse_hunks(input: &[u8]) -> Result<(&[u8], HunksVec<'_>), ErrorBuilder<'_>> {
         let mut parser = InputParser::new(input);
         parser.take_hunks().map(|result| (parser.remain(), result))
     }
@@ -1608,7 +1608,7 @@ impl<'a> FilePatchMetadata<'a> {
     }
 
     /// This function will return `None` if some necessary metadata is missing
-    pub fn build_filepatch(self, hunks: HunksVec<'a, &'a [u8]>) -> Option<TextFilePatch<'a>> {
+    pub fn build_filepatch(self, hunks: HunksVec<'a>) -> Option<TextFilePatch<'a>> {
         let builder = TextFilePatchBuilder::default();
 
         // Set the kind
