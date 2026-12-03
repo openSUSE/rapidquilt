@@ -932,9 +932,10 @@ impl<'a> InputParser<'a> {
         // Read the hunks!
         let errloc = self.remain();
         let hunks = self.take_hunks()?;
+        let content = PatchContent::Text{ hunks };
 
         // We can make our filepatch
-        let filepatch = metadata.build_filepatch(hunks).ok_or(
+        let filepatch = metadata.build_filepatch(content).ok_or(
             MissingFilenameForHunk(errloc)
         )?;
 
@@ -954,13 +955,9 @@ struct FilePatchMetadata<'a> {
     new_hash: Option<&'a [u8]>,
 }
 
-impl<'a> FilePatchMetadata<'a> {
-    pub fn have_filename(&self) -> bool {
-        self.old_filename.is_some() || self.new_filename.is_some()
-    }
-
-    pub fn recognize_kind(&self, hunks: &[TextHunk]) -> FilePatchKind {
-        // Check if the patch source or target is a zero-length file.
+fn recognize_content_kind(content: &PatchContent) -> FilePatchKind {
+    // Check if the patch source or target is a zero-length file.
+    if let PatchContent::Text{ hunks } = content {
         if hunks.len() == 1 {
             let only_hunk = &hunks[0];
 
@@ -978,17 +975,23 @@ impl<'a> FilePatchMetadata<'a> {
                 }
             }
         }
+    }
 
-        // Then it is modifying type
-        FilePatchKind::Modify
+    // Then it is modifying type
+    FilePatchKind::Modify
+}
+
+impl<'a> FilePatchMetadata<'a> {
+    pub fn have_filename(&self) -> bool {
+        self.old_filename.is_some() || self.new_filename.is_some()
     }
 
     /// This function will return `None` if some necessary metadata is missing
-    pub fn build_filepatch(self, hunks: HunksVec<'a>) -> Option<FilePatch<'a>> {
+    pub fn build_filepatch(self, content: PatchContent<'a>) -> Option<FilePatch<'a>> {
         let builder = FilePatchBuilder::default();
 
         // Set the kind
-        let builder = builder.kind(self.recognize_kind(&hunks));
+        let builder = builder.kind(recognize_content_kind(&content));
 
         // Set the filenames
         let has_old_filename = matches!(self.old_filename, Some(Filename::Real(_)));
@@ -1032,8 +1035,8 @@ impl<'a> FilePatchMetadata<'a> {
             .old_hash(self.old_hash)
             .new_hash(self.new_hash)
 
-            // Set the hunks
-            .content(PatchContent::Text{ hunks });
+            // Set the content
+            .content(content);
 
         // Build
         Some(builder.build().unwrap()) // NOTE(unwrap): It would be our bug if we didn't provide all necessary values.
@@ -1041,7 +1044,7 @@ impl<'a> FilePatchMetadata<'a> {
 
     /// This function will return `None` if some necessary metadata is missing
     pub fn build_hunkless_filepatch(self) -> Option<FilePatch<'a>> {
-        self.build_filepatch(HunksVec::new())
+        self.build_filepatch(PatchContent::default())
     }
 }
 
