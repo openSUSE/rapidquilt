@@ -1033,7 +1033,7 @@ impl<'a> FilePatchMetadata<'a> {
             .new_hash(self.new_hash)
 
             // Set the hunks
-            .hunks(hunks);
+            .content(PatchContent::Text{ hunks });
 
         // Build
         Some(builder.build().unwrap()) // NOTE(unwrap): It would be our bug if we didn't provide all necessary values.
@@ -1661,6 +1661,18 @@ Other content.
 }
 
 #[cfg(test)]
+fn expect_text_hunks<'patch, 'arena>(file_patch: &'patch FilePatch<'arena>)
+                                     -> &'patch HunksVec<'arena>
+{
+    #[allow(irrefutable_let_patterns)]
+    if let PatchContent::Text { hunks } = &file_patch.content {
+        hunks
+    } else {
+        panic!("Expected PatchContent::Text, got this:\n{:?}", file_patch.content);
+    }
+}
+
+#[cfg(test)]
 #[test]
 fn test_parse_filepatch() {
     fn parse_filepatch<'a>(bytes: &'a [u8], want_header: bool)
@@ -1698,8 +1710,9 @@ Other content.
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
     // Regular filepatch with a funny new name
     let filepatch_txt = br#"garbage1
@@ -1729,8 +1742,9 @@ Other content.
     assert_eq!(file_patch.new_filename(), None);
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
     // Creating filepatch
     let filepatch_txt = br#"garbage1
@@ -1757,8 +1771,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(&file_patch.hunks[0].add.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(&hunks[0].add.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
 
 
     // Creating filepatch without /dev/null
@@ -1786,8 +1801,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(&file_patch.hunks[0].add.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(&hunks[0].add.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
 
 
     // Deleting filepatch
@@ -1815,8 +1831,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), None);
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(&file_patch.hunks[0].remove.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(&hunks[0].remove.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
 
 
     // Deleting filepatch without /dev/null
@@ -1844,8 +1861,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(&file_patch.hunks[0].remove.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(&hunks[0].remove.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
 
 
     // Renaming filepatch
@@ -1882,7 +1900,8 @@ Other content.
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 0);
 
 
     // Renaming filepatch at the end of file
@@ -1909,7 +1928,8 @@ rename to filename2
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 0);
 
 
     // Renaming filepatch without +++ ---, with hunk
@@ -1939,7 +1959,8 @@ rename to filename2
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
 
 
     // Garbage that looks like metadata
@@ -1968,8 +1989,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
 
     // Garbage that looks like metadata just before a diff --git line
@@ -1999,8 +2021,9 @@ diff --git filename1 filename1
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
 
     // Unsupported metadata
@@ -2094,9 +2117,10 @@ index 12a8d8a..3b7781e 120000
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("b/symlink1"))));
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o120000)));
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].remove.content[0], s!(b"target1"));
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"target2"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].remove.content[0], s!(b"target1"));
+    assert_eq!(hunks[0].add.content[0], s!(b"target2"));
 
     // Mode changing filepatch
     let filepatch_txt = br#"garbage1
@@ -2119,7 +2143,8 @@ new mode 100755
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
     assert_eq!(file_patch.new_permissions(), Some(&Permissions::from_mode(0o100755)));
-    assert_eq!(file_patch.hunks.len(), 1);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
 
 
     // Mode changing filepatch without hunks
@@ -2146,7 +2171,8 @@ diff --git filename2 filename2
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
     assert_eq!(file_patch.new_permissions(), Some(&Permissions::from_mode(0o100755)));
-    assert_eq!(file_patch.hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 0);
 
 
     // Mode changing filepatch without hunks at the end of file
@@ -2165,7 +2191,8 @@ new mode 100755
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
     assert_eq!(file_patch.new_permissions(), Some(&Permissions::from_mode(0o100755)));
-    assert_eq!(file_patch.hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 0);
 }
 
 #[cfg(test)]
@@ -2209,13 +2236,15 @@ garbage7
 
     assert_eq!(file_patches[0].old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patches[0].new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
-    assert_eq!(file_patches[0].hunks.len(), 1);
-    assert_eq!(file_patches[0].hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patches[0]);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
     assert_eq!(file_patches[1].old_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
     assert_eq!(file_patches[1].new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
-    assert_eq!(file_patches[1].hunks.len(), 1);
-    assert_eq!(file_patches[1].hunks[0].add.content[0], s!(b"aaa\n"));
+    let hunks = expect_text_hunks(&file_patches[1]);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"aaa\n"));
 
 
     // Renaming filepatches, no +++ ---
@@ -2256,19 +2285,23 @@ rename to filename7
 
     assert_eq!(file_patches[0].old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patches[0].new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
-    assert_eq!(file_patches[0].hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patches[0]);
+    assert_eq!(hunks.len(), 0);
 
     assert_eq!(file_patches[1].old_filename(), Some(&Cow::Owned(PathBuf::from("filename3"))));
     assert_eq!(file_patches[1].new_filename(), Some(&Cow::Owned(PathBuf::from("filename4"))));
-    assert_eq!(file_patches[1].hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patches[1]);
+    assert_eq!(hunks.len(), 0);
 
     assert_eq!(file_patches[2].old_filename(), Some(&Cow::Owned(PathBuf::from("filename5"))));
     assert_eq!(file_patches[2].new_filename(), Some(&Cow::Owned(PathBuf::from("filename6"))));
-    assert_eq!(file_patches[2].hunks.len(), 1);
+    let hunks = expect_text_hunks(&file_patches[2]);
+    assert_eq!(hunks.len(), 1);
 
     assert_eq!(file_patches[3].old_filename(), Some(&Cow::Owned(PathBuf::from("filename7"))));
     assert_eq!(file_patches[3].new_filename(), Some(&Cow::Owned(PathBuf::from("filename8"))));
-    assert_eq!(file_patches[3].hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patches[3]);
+    assert_eq!(hunks.len(), 0);
 
     let patch_txt = br#"Looks like git diff extended headers:
 rename from old name is just garbage, no git
@@ -2296,10 +2329,11 @@ rename from old name is just garbage, no git
 
     assert_eq!(file_patches[0].old_filename(), Some(&Cow::Owned(PathBuf::from("filename"))));
     assert_eq!(file_patches[0].new_filename(), Some(&Cow::Owned(PathBuf::from("filename"))));
-    assert_eq!(file_patches[0].hunks.len(), 1);
-    assert_eq!(file_patches[0].hunks[0].add.content[0], s!(b"aaa\n"));
-    assert_eq!(file_patches[0].hunks[0].add.content[1], s!(b"bbb\n"));
-    assert_eq!(file_patches[0].hunks[0].add.content[2], s!(b"ccc\n"));
+    let hunks = expect_text_hunks(&file_patches[0]);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"aaa\n"));
+    assert_eq!(hunks[0].add.content[1], s!(b"bbb\n"));
+    assert_eq!(hunks[0].add.content[2], s!(b"ccc\n"));
 
     // Misleading garbage line
     let patch_txt = br#"The following is not a patch:

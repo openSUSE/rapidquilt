@@ -178,8 +178,12 @@ impl<'a> PatchWriter for FilePatch<'a> {
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         write_file_patch_header_to(self, writer)?;
 
-        for hunk in &self.hunks {
-            hunk.write_to(writer)?;
+        match &self.content {
+            PatchContent::Text{ hunks } => {
+                for hunk in hunks {
+                    hunk.write_to(writer)?;
+                }
+            }
         }
 
         Ok(())
@@ -194,9 +198,13 @@ impl<'a> PatchRejWriter for FilePatch<'a> {
 
         write_file_patch_header_to(self, writer)?;
 
-        for (hunk, report) in self.hunks.iter().zip(report.hunk_reports()) {
-            if let HunkApplyReport::Failed(..) = report {
-                hunk.write_to(writer)?;
+        match &self.content {
+            PatchContent::Text{ hunks } => {
+                for (hunk, report) in hunks.iter().zip(report.hunk_reports()) {
+                    if let HunkApplyReport::Failed(..) = report {
+                        hunk.write_to(writer)?;
+                    }
+                }
             }
         }
 

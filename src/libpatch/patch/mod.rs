@@ -463,6 +463,21 @@ impl FilePatchApplyReport {
 
 pub type HunksVec<'a> = Vec<TextHunk<'a>>;
 
+#[derive(Clone, Debug)]
+pub enum PatchContent<'a> {
+    Text {
+        hunks: HunksVec<'a>,
+    },
+}
+
+impl<'a> Default for PatchContent<'a> {
+    fn default() -> Self {
+        PatchContent::Text {
+            hunks: HunksVec::default(),
+        }
+    }
+}
+
 /// This represents all changes done to single file.
 #[derive(Builder, Clone, Debug)]
 #[builder(pattern = "owned")] // The pattern = "owned" is important to prevent clone in the final build function!
@@ -502,7 +517,7 @@ pub struct FilePatch<'a> {
     new_hash: Option<&'a [u8]>,
 
     #[builder(default)]
-    hunks: HunksVec<'a>,
+    content: PatchContent<'a>,
 }
 
 impl<'a> FilePatch<'a> {
@@ -522,7 +537,12 @@ impl<'a> FilePatch<'a> {
     pub fn old_hash(&self) -> Option<&[u8]> { self.old_hash }
     pub fn new_hash(&self) -> Option<&[u8]> { self.new_hash }
 
-    pub fn hunks(&self) -> &[TextHunk<'a>] { &self.hunks }
+    pub fn hunks(&self) -> &[TextHunk<'a>] {
+        use PatchContent::*;
+        match &self.content {
+            Text{ hunks } => hunks,
+        }
+    }
 
     /// Strip the leading path from the filename and new_filename
     pub fn strip(&mut self, strip: usize) {
@@ -555,7 +575,10 @@ impl<'a> FilePatch<'a> {
     /// Return the maximum fuzz that can be applied to this file patch. Applying
     /// more has no effect because there would be no more context lines to ignore.
     pub fn max_useable_fuzz(&self) -> usize {
-        self.hunks.iter().map(TextHunk::max_useable_fuzz).max().unwrap_or(0)
+        use PatchContent::*;
+        match &self.content {
+            Text{ hunks } => hunks.iter().map(TextHunk::max_useable_fuzz).max().unwrap_or(0),
+        }
     }
 
     // Return the kind of patch, taking direction into account
@@ -640,7 +663,7 @@ impl<'a> FilePatch<'a> {
             fn_analysis_note,
         };
         let kind = self.directed_kind(direction);
-        let hunks = &self.hunks;
+        let hunks = self.hunks();
 
         // Call the appropriate specialized function
         let mut report = match kind {
@@ -657,7 +680,7 @@ impl<'a> FilePatch<'a> {
         self.pre_commit(&params, &mut report, modified_file);
 
         // Commit all changes to the file in reverse order to preserve line numbers.
-        for (hunk, hunk_report) in self.hunks.iter().zip(report.hunk_reports().iter()).rev() {
+        for (hunk, hunk_report) in hunks.iter().zip(report.hunk_reports().iter()).rev() {
             hunk_report.commit(modified_file, hunk, direction);
         }
         self.commit_deleted(modified_file, direction);
@@ -774,12 +797,13 @@ impl<'a> FilePatch<'a> {
                     direction: PatchDirection,
                     apply_report: &FilePatchApplyReport)
     {
-        assert!(self.hunks.len() == apply_report.hunk_reports().len());
+        let hunks = self.hunks();
+        assert!(hunks.len() == apply_report.hunk_reports().len());
 
 	let direction = direction.opposite();
 
         // Commit all changes in the opposite direction
-        for (hunk, hunk_report) in self.hunks.iter().zip(apply_report.hunk_reports().iter()) {
+        for (hunk, hunk_report) in hunks.iter().zip(apply_report.hunk_reports().iter()) {
             hunk_report.commit(modified_file, hunk, direction);
         }
         self.commit_deleted(modified_file, direction);
