@@ -665,8 +665,7 @@ impl<'a> InputParser<'a> {
                 }
             }
             b'G' => {
-                if self.strip_prefix(b"GIT binary patch").is_some() {
-                    self.take_line_skip()?;
+                if self.strip_prefix(b"GIT binary patch\n").is_some() {
                     return Ok(GitBinaryPatch);
                 }
             }
@@ -1239,7 +1238,9 @@ fn test_parse_git_metadata_line() {
     assert_parsed!(parse_git_metadata_line, b"copy from blabla\n", CopyFrom);
     assert_parsed!(parse_git_metadata_line, b"copy to blabla\n", CopyTo);
 
-    assert_parsed!(parse_git_metadata_line, b"GIT binary patch ???\n", GitBinaryPatch);
+    assert_parsed!(parse_git_metadata_line, b"GIT binary patch\n", GitBinaryPatch);
+    assert_eq!(parse_git_metadata_line(b"GIT binary patch ???\n"),
+               Err(ErrorBuilder::NoMatch));
 
     // Random garbage
     assert_eq!(parse_git_metadata_line(b"Bla ble bli.\n"),
