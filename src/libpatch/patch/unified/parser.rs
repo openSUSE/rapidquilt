@@ -2017,9 +2017,15 @@ diff --git filename1 filename1
     let filepatch_txt = br#"garbage1
 garbage2
 garbage3
-diff --git filename1 filename2
+diff --git a/file.bin b/file.bin
+index 4f6340ecfcf2c5a07a82cdf3bb1cb0998cb44a10..18a5131a2bb4ae812d9e7933e71690306c676487 100644
 GIT binary patch
-???
+literal 39
+ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>
+
+literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+
 "#;
 
     let ret = parse_filepatch(filepatch_txt, false);
