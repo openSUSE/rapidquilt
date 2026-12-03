@@ -463,6 +463,18 @@ impl FilePatchApplyReport {
 
 pub type HunksVec<'a> = Vec<TextHunk<'a>>;
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum GitBinaryMethod {
+    GitBinaryLiteral,
+    GitBinaryDelta,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitBinaryHunkHeader {
+    method: GitBinaryMethod,
+    length: usize,
+}
+
 #[derive(Clone, Debug)]
 pub enum PatchContent<'a> {
     Text {

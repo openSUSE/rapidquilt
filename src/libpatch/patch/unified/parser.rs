@@ -801,6 +801,29 @@ impl<'a> InputParser<'a> {
         }
     }
 
+    pub fn take_binary_hunk_header(&mut self) -> Result<GitBinaryHunkHeader, ErrorBuilder<'a>> {
+        let method = if self.strip_prefix(b"literal ").is_some() {
+            GitBinaryMethod::GitBinaryLiteral
+        } else if self.strip_prefix(b"delta ").is_some() {
+            GitBinaryMethod::GitBinaryDelta
+        } else {
+            return Err(match self.peek_byte() {
+                Some(b'\n') => UnexpectedEndOfLine(self.remain()),
+                Some(_) => UnsupportedMetadata(self.remain()),
+                None => UnexpectedEndOfFile,
+            });
+        };
+
+        let length = self.take_number_usize()?;
+
+        self.take_line_incl()?;
+
+        Ok(GitBinaryHunkHeader {
+            method,
+            length
+        })
+    }
+
     pub fn take_filepatch(&mut self, want_header: bool)
         -> Result<(&'a [u8], FilePatch<'a>), ErrorBuilder<'a>>
     {
@@ -1661,6 +1684,44 @@ Other content.
 
     assert_eq!(hs[0].function, b"place1");
     assert_eq!(hs[1].function, b"place2");
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_binary_hunk_header() {
+    use GitBinaryMethod::*;
+
+    let h = GitBinaryHunkHeader {
+        method: GitBinaryLiteral,
+        length: 39,
+    };
+
+    assert_parsed!(take_binary_hunk_header, b"literal 39\n", h);
+    assert_parsed!(take_binary_hunk_header, b"literal 39 random garbage\n", h);
+    assert_parsed!(take_binary_hunk_header, b"literal 39all non-digits ignored\n", h);
+
+    let h = GitBinaryHunkHeader {
+        method: GitBinaryDelta,
+        length: 524,
+    };
+
+    assert_parsed!(take_binary_hunk_header, b"delta 524\n", h);
+    assert_parsed!(take_binary_hunk_header, b"delta 524 random garbage\n", h);
+    assert_parsed!(take_binary_hunk_header, b"delta 524bla ble bli\n", h);
+
+    // The end of line is mandatory
+    assert_parse_error!(take_binary_hunk_header, b"literal 39",
+                        ParseError::UnexpectedEndOfFile);
+    assert_parse_error!(take_binary_hunk_header, b"delta 524",
+                        ParseError::UnexpectedEndOfFile);
+    assert_parse_error!(take_binary_hunk_header, b"unknown-method 40\n",
+                        ParseError::UnsupportedMetadata(
+                            "unknown-method 40".to_string()
+                        ));
+    assert_parse_error!(take_binary_hunk_header, b"\n",
+                        ParseError::UnexpectedEndOfLine("".to_string()));
+    assert_parse_error!(take_binary_hunk_header, b"",
+                        ParseError::UnexpectedEndOfFile);
 }
 
 #[cfg(test)]
