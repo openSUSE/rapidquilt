@@ -20,7 +20,7 @@ use libpatch::analysis::{AnalysisSet, Note, NoteSeverity, fn_analysis_note_noop}
 use libpatch::modified_file::ModifiedFile;
 
 use libpatch::patch::{
-    TextFilePatch,
+    FilePatch,
     TextHunk,
     HunkApplyFailureReason,
     HunkApplyReport,
@@ -573,7 +573,7 @@ pub fn print_difference_to_closest_match<W: Write>(
 }
 
 /// This function prints note from libpatch'es analysis
-pub fn print_analysis_note(patch_filename: &Path, note: &dyn Note, file_patch: &TextFilePatch) -> Result<()> {
+pub fn print_analysis_note(patch_filename: &Path, note: &dyn Note, file_patch: &FilePatch) -> Result<()> {
     let stderr = io::stderr();
     let mut out = stderr.lock();
 

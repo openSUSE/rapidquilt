@@ -4,7 +4,7 @@ use std::vec::Vec;
 use crate::modified_file::ModifiedFile;
 use crate::patch::{
     FilePatchApplyReport,
-    TextFilePatch,
+    FilePatch,
     PatchDirection,
 };
 
@@ -37,19 +37,19 @@ pub trait Analysis: Sync {
     fn before_modifications(
         &self,
         _modified_file: &ModifiedFile,
-        _file_patch: &TextFilePatch,
+        _file_patch: &FilePatch,
         _direction: PatchDirection,
         _report: &FilePatchApplyReport,
-        _fn_analysis_note: &dyn Fn(&dyn Note, &TextFilePatch))
+        _fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
         {}
 
     fn after_modifications(
         &self,
         _modified_file: &ModifiedFile,
-        _file_patch: &TextFilePatch,
+        _file_patch: &FilePatch,
         _direction: PatchDirection,
         _report: &FilePatchApplyReport,
-        _fn_analysis_note: &dyn Fn(&dyn Note, &TextFilePatch))
+        _fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
         {}
 
     // TODO: Add more check points if needed.
@@ -78,10 +78,10 @@ impl Analysis for AnalysisSet {
     fn before_modifications(
         &self,
         modified_file: &ModifiedFile,
-        file_patch: &TextFilePatch,
+        file_patch: &FilePatch,
         direction: PatchDirection,
         report: &FilePatchApplyReport,
-        fn_analysis_note: &dyn Fn(&dyn Note, &TextFilePatch))
+        fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
     {
         for analysis in &self.analyses {
             analysis.before_modifications(
@@ -94,10 +94,10 @@ impl Analysis for AnalysisSet {
     fn after_modifications(
         &self,
         modified_file: &ModifiedFile,
-        file_patch: &TextFilePatch,
+        file_patch: &FilePatch,
         direction: PatchDirection,
         report: &FilePatchApplyReport,
-        fn_analysis_note: &dyn Fn(&dyn Note, &TextFilePatch))
+        fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
     {
         for analysis in &self.analyses {
             analysis.after_modifications(
@@ -109,5 +109,5 @@ impl Analysis for AnalysisSet {
 }
 
 /// NOOP analysis function. Use this if you don't want any analysis printed out.
-pub fn fn_analysis_note_noop(_note: &dyn Note, _modified_filepatch: &TextFilePatch) {
+pub fn fn_analysis_note_noop(_note: &dyn Note, _modified_filepatch: &FilePatch) {
 }

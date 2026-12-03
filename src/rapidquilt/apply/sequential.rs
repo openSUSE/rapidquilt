@@ -16,7 +16,7 @@ use crate::apply::diagnostics::*;
 use crate::arena::Arena;
 
 use libpatch::analysis::{AnalysisSet, Note};
-use libpatch::patch::TextFilePatch;
+use libpatch::patch::FilePatch;
 use libpatch::patch::unified::parser::parse_patch;
 
 pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, analyses: &AnalysisSet)
@@ -47,7 +47,7 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, analyses: &Analysi
         let mut any_report_failed = false;
 
         for text_file_patch in patch.file_patches {
-            let fn_analysis_note = |note: &dyn Note, file_patch: &TextFilePatch| {
+            let fn_analysis_note = |note: &dyn Note, file_patch: &FilePatch| {
                 // We ignore any error here because currently we don't have a way to propagate it out
                 // of this callback. It's not so tragic, error here would most likely be IO error from
                 // writing to terminal.

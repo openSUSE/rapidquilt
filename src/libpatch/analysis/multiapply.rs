@@ -7,7 +7,7 @@ use crate::modified_file::ModifiedFile;
 use crate::patch::{
     FilePatchApplyReport,
     HunkApplyReport,
-    TextFilePatch,
+    FilePatch,
     PatchDirection,
     HunkPosition,
 };
@@ -56,10 +56,10 @@ impl Analysis for MultiApplyAnalysis {
     fn before_modifications(
         &self,
         modified_file: &ModifiedFile,
-        file_patch: &TextFilePatch,
+        file_patch: &FilePatch,
         direction: PatchDirection,
         report: &FilePatchApplyReport,
-        fn_analysis_note: &dyn Fn(&dyn Note, &TextFilePatch))
+        fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
     {
         for (i, (hunk, hunk_report)) in file_patch.hunks().iter().zip(report.hunk_reports()).enumerate() {
             // We only care if the hunk was applied

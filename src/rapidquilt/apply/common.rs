@@ -17,7 +17,7 @@ use seahash::SeaHasher;
 
 use libpatch::analysis::{AnalysisSet, Note};
 use libpatch::modified_file::ModifiedFile;
-use libpatch::patch::{FilePatchApplyReport, PatchDirection, TextFilePatch, TextPatch};
+use libpatch::patch::{FilePatchApplyReport, PatchDirection, FilePatch, Patch};
 use libpatch::patch::unified::writer::UnifiedPatchRejWriter;
 
 use crate::apply::*;
@@ -27,7 +27,7 @@ use crate::arena::Arena;
 pub fn print_parser_warnings(
     config: &ApplyConfig,
     filename: &Path,
-    patch: &TextPatch)
+    patch: &Patch)
 {
     // Print parser warnings if not silent
     if config.verbosity >= Verbosity::Normal &&	!patch.warnings.is_empty() {
@@ -368,7 +368,7 @@ pub struct PatchStatus<'arena, 'config> {
     pub index: usize,
 
     /// The applied `FilePatch`
-    pub file_patch: TextFilePatch<'arena>,
+    pub file_patch: FilePatch<'arena>,
 
     /// Which filename was actually patched. Because patch has to choose between
     /// `old_filename` and `new_filename` (in some cases even more) based on
@@ -484,10 +484,10 @@ impl<'arena, 'config> AppliedState<'arena, 'config> {
     pub fn apply_one_file_patch(
         &mut self,
         index: usize,
-        file_patch: TextFilePatch<'arena>,
+        file_patch: FilePatch<'arena>,
         arena: &'arena dyn Arena,
         analyses: &AnalysisSet,
-        fn_analysis_note: &dyn Fn(&dyn Note, &TextFilePatch))
+        fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
         -> Result<bool>
     {
         let config = self.config;

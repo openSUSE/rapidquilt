@@ -858,7 +858,7 @@ impl<'a> InputParser<'a> {
     }
 
     pub fn take_filepatch(&mut self, want_header: bool)
-        -> Result<(&'a [u8], TextFilePatch<'a>), ErrorBuilder<'a>>
+        -> Result<(&'a [u8], FilePatch<'a>), ErrorBuilder<'a>>
     {
         #[derive(Debug, PartialEq)]
         enum MetadataState {
@@ -1608,8 +1608,8 @@ impl<'a> FilePatchMetadata<'a> {
     }
 
     /// This function will return `None` if some necessary metadata is missing
-    pub fn build_filepatch(self, hunks: HunksVec<'a>) -> Option<TextFilePatch<'a>> {
-        let builder = TextFilePatchBuilder::default();
+    pub fn build_filepatch(self, hunks: HunksVec<'a>) -> Option<FilePatch<'a>> {
+        let builder = FilePatchBuilder::default();
 
         // Set the kind
         let builder = builder.kind(self.recognize_kind(&hunks));
@@ -1664,7 +1664,7 @@ impl<'a> FilePatchMetadata<'a> {
     }
 
     /// This function will return `None` if some necessary metadata is missing
-    pub fn build_hunkless_filepatch(self) -> Option<TextFilePatch<'a>> {
+    pub fn build_hunkless_filepatch(self) -> Option<FilePatch<'a>> {
         self.build_filepatch(HunksVec::new())
     }
 }
@@ -1673,7 +1673,7 @@ impl<'a> FilePatchMetadata<'a> {
 #[test]
 fn test_parse_filepatch() {
     fn parse_filepatch<'a>(bytes: &'a [u8], want_header: bool)
-        -> Result<(&'a [u8], TextFilePatch<'a>, Vec<String>), ErrorBuilder<'a>>
+        -> Result<(&'a [u8], FilePatch<'a>, Vec<String>), ErrorBuilder<'a>>
     {
         let mut parser = InputParser::new(bytes);
         parser.take_filepatch(want_header).map(|result| (result.0, result.1, parser.warnings))
@@ -2076,7 +2076,7 @@ fn test_parse_filepatch_unix() {
     use std::os::unix::fs::PermissionsExt;
 
     fn parse_filepatch<'a>(bytes: &'a [u8], want_header: bool)
-        -> Result<(&'a [u8], TextFilePatch<'a>, Vec<String>), ErrorBuilder<'a>>
+        -> Result<(&'a [u8], FilePatch<'a>, Vec<String>), ErrorBuilder<'a>>
     {
         let mut parser = InputParser::new(bytes);
         parser.take_filepatch(want_header).map(|result| (result.0, result.1, parser.warnings))
@@ -2177,12 +2177,12 @@ new mode 100755
     assert_eq!(file_patch.hunks.len(), 0);
 }
 
-pub fn parse_patch(bytes: &[u8], strip: usize) -> Result<TextPatch<'_>, ParseError> {
+pub fn parse_patch(bytes: &[u8], strip: usize) -> Result<Patch<'_>, ParseError> {
     let mut parser = InputParser::new(bytes);
 
     let mut wants_header = true;
     let mut header = &bytes[..0];
-    let mut file_patches = Vec::<TextFilePatch>::new();
+    let mut file_patches = Vec::<FilePatch>::new();
 
     loop {
         // Parse one filepatch at time. If it is the first one, ask it to give us its header as well.
@@ -2218,7 +2218,7 @@ pub fn parse_patch(bytes: &[u8], strip: usize) -> Result<TextPatch<'_>, ParseErr
         file_patches.push(filepatch);
     }
 
-    Ok(TextPatch {
+    Ok(Patch {
         header,
         file_patches,
         warnings: parser.warnings,

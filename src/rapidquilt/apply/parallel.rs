@@ -70,7 +70,7 @@ use crate::apply::diagnostics::*;
 use crate::arena::Arena;
 
 use libpatch::analysis::{AnalysisSet, Note};
-use libpatch::patch::{PatchDirection, TextFilePatch};
+use libpatch::patch::{PatchDirection, FilePatch};
 use libpatch::patch::unified::parser::parse_patch;
 
 /// This is tool that distributes filenames among threads. Currently it doesn't
@@ -156,7 +156,7 @@ impl<T: Hash + Eq> FilenameDistributor<T> {
 fn apply_worker<'arena, 'config>(
     config: &'config ApplyConfig,
     arena: &'arena dyn Arena,
-    thread_file_patches: Vec<(usize, TextFilePatch<'arena>)>,
+    thread_file_patches: Vec<(usize, FilePatch<'arena>)>,
     earliest_broken_patch_index: &AtomicUsize,
     analyses: &AnalysisSet)
     -> Result<AppliedState<'arena, 'config>>
@@ -173,7 +173,7 @@ fn apply_worker<'arena, 'config>(
             break;
         }
 
-        let fn_analysis_note = |note: &dyn Note, file_patch: &TextFilePatch| {
+        let fn_analysis_note = |note: &dyn Note, file_patch: &FilePatch| {
             // We ignore any error here because currently we don't have a way to propagate it out
             // of this callback. It's not so tragic, error here would most likely be IO error from
             // writing to terminal.
@@ -357,7 +357,7 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, analyses: &Analysi
 
     // Now use the filename->thread_id map to distribute the actual `FilePatch`es into queues (`Vec`s)
     // for each thread.
-    let mut text_file_patches_per_thread: Vec<Vec<(usize, TextFilePatch)>> = vec![Vec::with_capacity(
+    let mut text_file_patches_per_thread: Vec<Vec<(usize, FilePatch)>> = vec![Vec::with_capacity(
         config.series_patches.len() / threads * 11 / 10 // Heuristic, we expect mostly equal distribution with max 10% extra per thread.
     ); threads];
     for (index, text_patch) in text_patches.drain(..).enumerate() {

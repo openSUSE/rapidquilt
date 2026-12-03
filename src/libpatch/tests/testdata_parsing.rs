@@ -5,13 +5,13 @@ use std::vec::Vec;
 
 use anyhow::{Context, Result};
 
-use crate::patch::TextPatch;
+use crate::patch::Patch;
 use crate::patch::unified::parser::{parse_patch, ParseError};
 use crate::patch::unified::writer::UnifiedPatchWriter;
 
 
 #[cfg(test)]
-fn compare_output<'a>(path: &Path, patch: TextPatch<'a>) -> Result<()> {
+fn compare_output<'a>(path: &Path, patch: Patch<'a>) -> Result<()> {
     let mut output = Vec::<u8>::new();
     patch.write_to(&mut output)?;
 

@@ -4,11 +4,11 @@
 //! applying them on `ModifiedFile`s.
 //!
 //! The hierarchy is:
-//! Top: `TextPatch`            ... a single "blabla.patch" file
-//!   Has many: `TextFilePatch` ... a part of patch that changes single file
-//!     Has many: `TextHunk`    ... a single hunk
-//!       Has two: `HunkPart`   ... one for content to be added, one to be removed
-//!         Has many: `Line`    ... a line
+//! Top: `Patch`              ... a single "blabla.patch" file
+//!   Has many: `FilePatch`   ... a part of patch that changes single file
+//!     Has many: `TextHunk`  ... a single hunk
+//!       Has two: `HunkPart` ... one for content to be added, one to be removed
+//!         Has many: `Line`  ... a line
 //!
 //! `Line` is an alias for `&[u8]`: The line is a slice of the raw patch file
 //! content (passed as an argument to the parser).
@@ -461,7 +461,7 @@ pub type HunksVec<'a> = Vec<TextHunk<'a>>;
 /// This represents all changes done to single file.
 #[derive(Builder, Clone, Debug)]
 #[builder(pattern = "owned")] // The pattern = "owned" is important to prevent clone in the final build function!
-pub struct TextFilePatch<'a> {
+pub struct FilePatch<'a> {
     /// Does it create, delete or modify a file?
     kind: FilePatchKind,
 
@@ -500,7 +500,7 @@ pub struct TextFilePatch<'a> {
     hunks: HunksVec<'a>,
 }
 
-impl<'a> TextFilePatch<'a> {
+impl<'a> FilePatch<'a> {
     pub fn kind(&self) -> FilePatchKind { self.kind }
 
     pub fn old_filename(&self) -> Option<&Cow<'a, Path>> { self.old_filename.as_ref() }
@@ -559,7 +559,7 @@ impl<'a> TextFilePatch<'a> {
                  direction: PatchDirection,
                  max_fuzz: usize,
                  analyses: &AnalysisSet,
-                 fn_analysis_note: &dyn Fn(&dyn Note, &TextFilePatch))
+                 fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
                  -> FilePatchApplyReport
     {
         // Call the appropriate specialized function
@@ -656,7 +656,7 @@ impl<'a> TextFilePatch<'a> {
                     direction: PatchDirection,
                     max_fuzz: usize,
                     analyses: &AnalysisSet,
-                    fn_analysis_note: &dyn Fn(&dyn Note, &TextFilePatch))
+                    fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
                     -> FilePatchApplyReport
     {
         let mut report = FilePatchApplyReport::new_with_capacity(direction, max_fuzz, self.hunks.len());
@@ -830,13 +830,13 @@ Apply report:
 
 /// A single patch file
 #[derive(Clone, Debug)]
-pub struct TextPatch<'a> {
+pub struct Patch<'a> {
     /// All "garbage" lines preceding the first FilePatch.
     /// These lines include the final new line character.
     pub header: &'a [u8],
 
     /// All FilePatches included in the patch file
-    pub file_patches: Vec<TextFilePatch<'a>>,
+    pub file_patches: Vec<FilePatch<'a>>,
 
     /// Warnings from parser
     pub warnings: Vec<String>,
