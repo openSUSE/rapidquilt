@@ -325,7 +325,7 @@ impl<'a> InputParser<'a> {
 
     fn take_byte(&mut self) -> Option<&'a u8> {
         let byte = self.peek_byte();
-        self.advance(1);
+        if byte.is_some() { self.advance(1); }
         byte
     }
 
