@@ -488,6 +488,8 @@ pub enum PatchContent<'a> {
         hunks: HunksVec<'a>,
     },
     GitBinary {
+        forward: GitBinaryHunk<'a>,
+        reverse: Option<GitBinaryHunk<'a>>,
     },
 }
 

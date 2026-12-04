@@ -104,6 +104,24 @@ impl<'a> PatchWriter for TextHunk<'a> {
     }
 }
 
+impl PatchHeaderWriter for GitBinaryHunkHeader {
+    fn write_header_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
+        let method = match self.method {
+            GitBinaryMethod::GitBinaryLiteral => "literal",
+            GitBinaryMethod::GitBinaryDelta => "delta",
+        };
+        writeln!(writer, "{} {}", method, self.length)
+    }
+}
+
+impl PatchWriter for GitBinaryHunk<'_> {
+    fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
+        self.header.write_header_to(writer)?;
+        writer.write_all(self.encoded)?;
+        Ok(())
+    }
+}
+
 
 fn write_file_patch_header_to<'a, W: Write>(filepatch: &FilePatch<'a>, writer: &mut W) -> Result<(), io::Error> {
     // TODO: Currently we are writing patches with `strip` level 0, which is exactly
@@ -185,8 +203,12 @@ impl<'a> PatchWriter for FilePatch<'a> {
                 }
             }
 
-            PatchContent::GitBinary{ .. } => {
-                todo!("PatchWriter for GIT binary patches");
+            PatchContent::GitBinary{ forward, reverse } => {
+                writer.write_all(b"GIT binary patch\n")?;
+                forward.write_to(writer)?;
+                if let Some(reverse) = reverse {
+                    reverse.write_to(writer)?;
+                }
             }
         }
 
@@ -211,8 +233,14 @@ impl<'a> PatchRejWriter for FilePatch<'a> {
                 }
             }
 
-            PatchContent::GitBinary{ .. } => {
-                todo!("PatchRejWriter for GIT binary patches");
+            PatchContent::GitBinary{ forward, reverse } => {
+                if let Some(HunkApplyReport::Failed(_)) = report.hunk_reports().first() {
+                    writer.write_all(b"GIT binary patch\n")?;
+                    forward.write_to(writer)?;
+                    if let Some(reverse) = reverse {
+                        reverse.write_to(writer)?;
+                    }
+                }
             }
         }
 

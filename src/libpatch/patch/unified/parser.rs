@@ -850,10 +850,9 @@ impl<'a> InputParser<'a> {
         })
     }
 
-    pub fn take_binary_hunk(&mut self) -> Result<GitBinaryHunk<'a>, ErrorBuilder<'a>> {
-        let hdrloc = self.remain();
-        let header = self.take_binary_hunk_header()?;
-
+    pub fn take_binary_hunk_body(&mut self, header: GitBinaryHunkHeader, hdrpos: usize)
+                                 -> Result<GitBinaryHunk<'a>, ErrorBuilder<'a>> {
+        let hdrloc = &self.input[hdrpos..];
         let startpos = self.pos;
         let mut decompressor = inflate::InflateStream::from_zlib();
         let payload = self.arena.alloc_bytes(header.length);
@@ -903,6 +902,12 @@ impl<'a> InputParser<'a> {
         })
     }
 
+    pub fn take_binary_hunk(&mut self) -> Result<GitBinaryHunk<'a>, ErrorBuilder<'a>> {
+        let hdrpos = self.pos;
+        let header = self.take_binary_hunk_header()?;
+        self.take_binary_hunk_body(header, hdrpos)
+    }
+
     pub fn take_filepatch(&mut self, want_header: bool)
         -> Result<(&'a [u8], FilePatch<'a>), ErrorBuilder<'a>>
     {
@@ -921,7 +926,8 @@ impl<'a> InputParser<'a> {
         let mut metadata = FilePatchMetadata::default();
 
         // First we read metadata lines or garbage and wait until we find a first hunk.
-        while !metadata.have_filename() || self.peek_hunk_header() == Err(NoMatch) {
+        while !metadata.have_filename() || (!metadata.binary &&
+                                            self.peek_hunk_header() == Err(NoMatch)) {
             let linestart = self.pos;
 
             let patch_line = match state {
@@ -1021,7 +1027,7 @@ impl<'a> InputParser<'a> {
                 }
 
                 GitMetadata(GitBinaryPatch) => {
-                    return Err(UnsupportedMetadata(&self.input[linestart..]));
+                    metadata.binary = true;
                 }
 
                 GitMetadata(_) => {
@@ -1033,8 +1039,20 @@ impl<'a> InputParser<'a> {
 
         // Read the hunks!
         let errloc = self.remain();
-        let hunks = self.take_hunks()?;
-        let content = PatchContent::Text{ hunks };
+        let content = if metadata.binary {
+            let forward = self.take_binary_hunk()?;
+            let hdrpos = self.pos;
+            let reverse = if let Ok(header) = self.take_binary_hunk_header() {
+                Some(self.take_binary_hunk_body(header, hdrpos)?)
+            } else {
+                self.rewind(hdrpos);
+                None
+            };
+            PatchContent::GitBinary{forward, reverse}
+        } else {
+            let hunks = self.take_hunks()?;
+            PatchContent::Text{ hunks }
+        };
 
         // We can make our filepatch
         let filepatch = metadata.build_filepatch(content).ok_or(
@@ -1055,6 +1073,7 @@ struct FilePatchMetadata<'a> {
     new_permissions: Option<Permissions>,
     old_hash: Option<&'a [u8]>,
     new_hash: Option<&'a [u8]>,
+    binary: bool,
 }
 
 fn recognize_content_kind(content: &PatchContent) -> FilePatchKind {
@@ -1917,7 +1936,6 @@ Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
 fn expect_text_hunks<'patch, 'arena>(file_patch: &'patch FilePatch<'arena>)
                                      -> &'patch HunksVec<'arena>
 {
-    #[allow(irrefutable_let_patterns)]
     if let PatchContent::Text { hunks } = &file_patch.content {
         hunks
     } else {
@@ -2281,7 +2299,7 @@ diff --git filename1 filename1
     assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
 
-    // Unsupported metadata
+    // GIT binary patch using SHA-1
     let filepatch_txt = br#"garbage1
 garbage2
 garbage3
@@ -2296,19 +2314,92 @@ Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
 
 "#;
 
-    let ret = parse_filepatch(filepatch_txt, &arena, false);
-    match ret {
-        Err(error) => {
-            assert_eq!(ParseError::from(error),
-                       ParseError::UnsupportedMetadata(
-                           "GIT binary patch".to_string()
-                       ));
-        }
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
+    assert!(warnings.is_empty());
 
-        _ => {
-            panic!("Got unexpected success when parsing patch with unsupported metadata!");
-        }
-    }
+    assert_lines_eq!(header, [
+        "garbage1",
+        "garbage2",
+        "garbage3"]);
+
+    assert_eq!(file_patch.kind(), FilePatchKind::Modify);
+    assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("a/file.bin"))));
+    assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("b/file.bin"))));
+    assert_eq!(file_patch.old_hash(), Some(s!(b"4f6340ecfcf2c5a07a82cdf3bb1cb0998cb44a10")));
+    assert_eq!(file_patch.new_hash(), Some(s!(b"18a5131a2bb4ae812d9e7933e71690306c676487")));
+    assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
+    assert_eq!(file_patch.new_permissions(), None);
+    assert_eq!(file_patch.hunks().len(), 0);
+    let PatchContent::GitBinary{ forward, reverse } = file_patch.content else {
+        panic!("Expected PatchContent::GitBinary, got this:\n{:?}", file_patch.content);
+    };
+    assert_eq!(forward, GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryMethod::GitBinaryLiteral,
+            length: 39,
+        },
+        payload: b"hello\x00\x01\x02WORLD-changed\xff\xfe\nmore bytes here",
+        encoded: b"ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>\n\n",
+    });
+    assert_eq!(reverse, Some(GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryMethod::GitBinaryLiteral,
+            length: 14,
+        },
+        payload: b"hello\x00\x01\x02world\n",
+        encoded: b"Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^\n\n",
+    }));
+
+    // GIT binary patch using SHA-256
+    let filepatch_txt = br#"garbage1
+garbage2
+garbage3
+diff --git a/file.bin b/file.bin
+index a19f34ed3fad533ee43bee64ab964095e2c7649e5c42c35b2cfca48f3f2cf1f3..ac1bbed09ed708d288c2a7a7cfc2e84038a724e686e2056a15a11b51577464e7 100644
+GIT binary patch
+literal 39
+ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>
+
+literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+
+"#;
+
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
+    assert!(warnings.is_empty());
+
+    assert_lines_eq!(header, [
+        "garbage1",
+        "garbage2",
+        "garbage3"]);
+
+    assert_eq!(file_patch.kind(), FilePatchKind::Modify);
+    assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("a/file.bin"))));
+    assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("b/file.bin"))));
+    assert_eq!(file_patch.old_hash(), Some(s!(b"a19f34ed3fad533ee43bee64ab964095e2c7649e5c42c35b2cfca48f3f2cf1f3")));
+    assert_eq!(file_patch.new_hash(), Some(s!(b"ac1bbed09ed708d288c2a7a7cfc2e84038a724e686e2056a15a11b51577464e7")));
+    assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
+    assert_eq!(file_patch.new_permissions(), None);
+    assert_eq!(file_patch.hunks().len(), 0);
+    let PatchContent::GitBinary{ forward, reverse } = file_patch.content else {
+        panic!("Expected PatchContent::GitBinary, got this:\n{:?}", file_patch.content);
+    };
+    assert_eq!(forward, GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryMethod::GitBinaryLiteral,
+            length: 39,
+        },
+        payload: b"hello\x00\x01\x02WORLD-changed\xff\xfe\nmore bytes here",
+        encoded: b"ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>\n\n",
+    });
+    assert_eq!(reverse, Some(GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryMethod::GitBinaryLiteral,
+            length: 14,
+        },
+        payload: b"hello\x00\x01\x02world\n",
+        encoded: b"Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^\n\n",
+    }));
 
     // Missing filename
     let filepatch_txt = br#"garbage1
