@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::vec::Vec;
 
+use inflate;
 use thiserror::Error;
 
 use crate::patch::*;
 use crate::patch::unified::*;
+use crate::util::base85;
 use crate::util::byte_arena::ByteArena;
 
 
@@ -28,6 +30,9 @@ enum ErrorBuilder<'a> {
     BadMode(&'a [u8]),
     BadSequence(&'a [u8]),
     BadHash(&'a [u8]),
+    BadCompression(&'a [u8], String),
+    BadGitBinaryEncoding(&'a [u8], base85::DecodeError),
+    BadGitBinaryLength(&'a [u8]),
 }
 
 use ErrorBuilder::*;
@@ -101,6 +106,15 @@ pub enum ParseError {
 
     #[error("Invalid object hash: \"{0}\"")]
     BadHash(String),
+
+    #[error("Invalid compressed data ({1}): \"{1}\"")]
+    BadCompression(String, String),
+
+    #[error("Invalid GIT binary patch encoding: \"{0}\"")]
+    BadGitBinaryEncoding(String, #[source] base85::DecodeError),
+
+    #[error("Decompressed length does not match header: {0}")]
+    BadGitBinaryLength(String),
 }
 
 impl From<ErrorBuilder<'_>> for ParseError {
@@ -141,6 +155,15 @@ impl From<ErrorBuilder<'_>> for ParseError {
 
             BadHash(input) =>
                 Self::BadHash(error_word(input)),
+
+            BadCompression(input, desc) =>
+                Self::BadCompression(error_line(input), desc),
+
+            BadGitBinaryEncoding(input, source) =>
+                Self::BadGitBinaryEncoding(error_line(input), source),
+
+            BadGitBinaryLength(input) =>
+                Self::BadGitBinaryLength(error_line(input)),
         }
     }
 }
@@ -824,6 +847,59 @@ impl<'a> InputParser<'a> {
         Ok(GitBinaryHunkHeader {
             method,
             length
+        })
+    }
+
+    pub fn take_binary_hunk(&mut self) -> Result<GitBinaryHunk<'a>, ErrorBuilder<'a>> {
+        let hdrloc = self.remain();
+        let header = self.take_binary_hunk_header()?;
+
+        let startpos = self.pos;
+        let mut decompressor = inflate::InflateStream::from_zlib();
+        let payload = self.arena.alloc_bytes(header.length);
+        let mut pos = 0;
+        while let Some(&c) = self.take_byte() {
+            if c == b'\n' {
+                break;
+            }
+            let errloc = &self.input[self.pos - 1..];
+
+            let bytelen = usize::from(
+                if c.is_ascii_uppercase() {
+                    c - b'A' + 1
+                } else if c.is_ascii_lowercase() {
+                    c - b'a' + 27
+                } else {
+                    return Err(BadLineInHunk(errloc));
+                }
+            );
+
+            let decoded = base85::decode(self.take_line_skip()?)
+                .map_err(|err| BadGitBinaryEncoding(errloc, err))?;
+            if decoded.len() < bytelen || decoded.len() - bytelen >= 4 {
+                return Err(BadLineInHunk(errloc));
+            }
+            let mut chunk = &decoded[..bytelen];
+            while !chunk.is_empty() {
+                let (consumed, decompressed) = decompressor.update(chunk)
+                    .map_err(|desc| BadCompression(errloc, desc))?;
+                let cnt = decompressed.len();
+                if pos + cnt > payload.len() {
+                    return Err(BadGitBinaryLength(hdrloc));
+                }
+                payload[pos..pos+cnt].copy_from_slice(decompressed);
+                pos += cnt;
+                chunk = &chunk[consumed..];
+            }
+            if pos < header.length {
+                return Err(BadGitBinaryLength(hdrloc));
+            }
+        }
+
+        Ok(GitBinaryHunk {
+            header,
+            payload,
+            encoded: &self.input[startpos..self.pos],
         })
     }
 
@@ -1732,6 +1808,109 @@ fn test_parse_binary_hunk_header() {
                         ParseError::UnexpectedEndOfLine("".to_string()));
     assert_parse_error!(take_binary_hunk_header, b"",
                         ParseError::UnexpectedEndOfFile);
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_binary_hunk() {
+    use GitBinaryMethod::*;
+
+    let hunk_txt = br#"literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+
+"#;
+    let hunk_parsed = GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryLiteral,
+            length: 14,
+        },
+        payload: s!(b"hello\x00\x01\x02world\n"),
+        encoded: b"Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^\n\n",
+    };
+    assert_parsed!(take_binary_hunk, hunk_txt, hunk_parsed);
+
+    // Missing final end of line
+    let hunk_txt = br#"literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+"#;
+    let hunk_parsed = GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryLiteral,
+            length: 14,
+        },
+        payload: s!(b"hello\x00\x01\x02world\n"),
+        encoded: b"Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^\n",
+    };
+    assert_parsed!(take_binary_hunk, hunk_txt, hunk_parsed);
+
+    // Missing both ends of line
+    let hunk_txt = br#"literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::UnexpectedEndOfFile);
+
+    // Line starting with an invalid byte length specification
+    let hunk_txt = br#"literal 14
+-wrong byte length
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadLineInHunk("-wrong byte length".to_string()));
+
+    // Invalid base85 encoding
+    let hunk_txt = br#"literal 14
+Ax
+"#;
+    let Err(decode_err) = base85::decode(b"x") else {
+        unreachable!("decode must fail")
+    };
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadGitBinaryEncoding("Ax".to_string(), decode_err));
+
+    let hunk_txt = br#"literal 14
+E,.-xx
+"#;
+    let Err(decode_err) = base85::decode(b",.-xx") else { unreachable!("decode must fail") };
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadGitBinaryEncoding("E,.-xx".to_string(), decode_err));
+
+    // Byte length too big
+    let hunk_txt = br#"literal 14
+z00000
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadLineInHunk("z00000".to_string()));
+
+    // Byte length too small (4 filler bytes)
+    let hunk_txt = br#"literal 14
+D0000011111
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadLineInHunk("D0000011111".to_string()));
+
+    // Corrupt compressed data header (invalid FCHECK)
+    let hunk_txt = br#"literal 14
+Vcmm5v&B@7UU}P%KFUm>b0stY>1WEt^
+"#;
+    let Err(decompress_err) = inflate::inflate_bytes_zlib(b"\x78\x02") else {
+        unreachable!("inflate must fail");
+    };
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadCompression("Vcmm5v&B@7UU}P%KFUm>b0stY>1WEt^".to_string(),
+                                                   decompress_err));
+
+    // Decompressed size greater than header size
+    let hunk_txt = br#"literal 10
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadGitBinaryLength("literal 10".to_string()));
+
+    // Decompressed size less than header size
+    let hunk_txt = br#"literal 50
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadGitBinaryLength("literal 50".to_string()));
 }
 
 #[cfg(test)]

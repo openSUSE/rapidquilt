@@ -475,6 +475,13 @@ pub struct GitBinaryHunkHeader {
     length: usize,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitBinaryHunk<'arena> {
+    header: GitBinaryHunkHeader,
+    payload: &'arena [u8],
+    encoded: &'arena [u8],
+}
+
 #[derive(Clone, Debug)]
 pub enum PatchContent<'a> {
     Text {
