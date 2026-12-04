@@ -165,44 +165,6 @@ fn is_oct_digit(c: u8) -> bool {
     (b'0'..= b'7').contains(&c)
 }
 
-/// Parses an octal triplet. Returns the parsed number as an option
-/// and the number of bytes that could be successfully parsed
-/// from `input`.
-///
-/// Requires exactly three octal digits that represent a number between
-/// 0 and 0o377. On failure, `None` is returned together with the number
-/// of bytes required to demonstrate the error.
-fn parse_oct3(input: &[u8]) -> Option<u8> {
-    if input.len() >= 3 &&
-        (b'0'..=b'3').contains(&input[0]) &&
-        (b'0'..=b'7').contains(&input[1]) &&
-        (b'0'..=b'7').contains(&input[2])
-    {
-        Some(((input[0] - b'0') << 6) |
-             ((input[1] - b'0') << 3) |
-             ((input[2] - b'0')))
-    } else { None }
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_oct3() {
-    // Valid numbers
-    assert_eq!(parse_oct3(b"123"), Some(0o123));
-    assert_eq!(parse_oct3(b"3456"), Some(0o345));
-
-    // Various invalid sequences
-    assert_eq!(parse_oct3(b""), None);
-    assert_eq!(parse_oct3(b"4"), None);
-    assert_eq!(parse_oct3(b"x"), None);
-    assert_eq!(parse_oct3(b"1"), None);
-    assert_eq!(parse_oct3(b"18"), None);
-    assert_eq!(parse_oct3(b"1x"), None);
-    assert_eq!(parse_oct3(b"12"), None);
-    assert_eq!(parse_oct3(b"128"), None);
-    assert_eq!(parse_oct3(b"12x"), None);
-}
-
 #[cfg(unix)]
 fn permissions_from_mode(mode: u32) -> Option<Permissions> {
     use std::os::unix::fs::PermissionsExt;
@@ -441,6 +403,26 @@ impl<'a> InputParser<'a> {
         }
     }
 
+    /// Parses an octal triplet. Returns the parsed number as an option
+    /// and the number of bytes that could be successfully parsed
+    /// from `input`.
+    ///
+    /// Requires exactly three octal digits that represent a number between
+    /// 0 and 0o377.
+    fn take_oct3(&mut self) -> Result<u8, ErrorBuilder<'a>> {
+        let input = self.remain();
+        if input.len() >= 3 &&
+            (b'0'..=b'3').contains(&input[0]) &&
+            (b'0'..=b'7').contains(&input[1]) &&
+            (b'0'..=b'7').contains(&input[2])
+        {
+            self.advance(3);
+            Ok(((input[0] - b'0') << 6) |
+               ((input[1] - b'0') << 3) |
+                (input[2] - b'0'))
+        } else { Err(NoMatch) }
+    }
+
     /// Parses a C-style string. The implementation very closely mimics the
     /// GNU patch function of the same name.
     pub fn take_c_string(&mut self) -> Result<Vec<u8>, ErrorBuilder<'a>> {
@@ -450,6 +432,7 @@ impl<'a> InputParser<'a> {
         }
         let mut res = Vec::new();
         while let Some(&c) = self.take_byte() {
+            let startpos = self.pos;
             match c {
                 b'\\' => {
                     let c = match self.take_byte() {
@@ -462,18 +445,8 @@ impl<'a> InputParser<'a> {
                         Some(b'v') => b'\x0b',
                         Some(b'\\') => b'\\',
                         Some(b'\"') => b'\"',
-                        _ => {
-                            match parse_oct3(&self.input[self.pos - 1..]) {
-                                Some(val) => {
-                                    // difference from a one-letter sequence
-                                    self.advance(2);
-                                    val
-                                }
-                                None => {
-                                    return Err(BadSequence(&self.input[self.pos - 2..]));
-                                }
-                            }
-                        }
+                        _ => self.rewind(startpos).take_oct3().
+                            map_err(|_| BadSequence(&self.input[startpos - 1..]))?,
                     };
                     res.push(c);
                 }
@@ -1024,6 +997,31 @@ impl<'a> InputParser<'a> {
         Ok((header, filepatch))
     }
 }
+
+#[cfg(test)]
+#[test]
+fn test_parse_oct3() {
+    fn parse_oct3(input: &[u8]) -> Result<(&[u8], u8), ErrorBuilder<'_>> {
+        let mut parser = InputParser::new(input);
+        parser.take_oct3().map(|result| (parser.remain(), result))
+    }
+
+    // Valid numbers
+    assert_parsed!(parse_oct3, b"123", 0o123);
+    assert_parsed!(parse_oct3, b"3456", 0o345, b"6");
+
+    // Various invalid sequences
+    assert_eq!(parse_oct3(b""), Err(ErrorBuilder::NoMatch));
+    assert_eq!(parse_oct3(b"4"), Err(ErrorBuilder::NoMatch));
+    assert_eq!(parse_oct3(b"x"), Err(ErrorBuilder::NoMatch));
+    assert_eq!(parse_oct3(b"1"), Err(ErrorBuilder::NoMatch));
+    assert_eq!(parse_oct3(b"18"), Err(ErrorBuilder::NoMatch));
+    assert_eq!(parse_oct3(b"1x"), Err(ErrorBuilder::NoMatch));
+    assert_eq!(parse_oct3(b"12"), Err(ErrorBuilder::NoMatch));
+    assert_eq!(parse_oct3(b"128"), Err(ErrorBuilder::NoMatch));
+    assert_eq!(parse_oct3(b"12x"), Err(ErrorBuilder::NoMatch));
+}
+
 
 #[cfg(test)]
 #[test]
