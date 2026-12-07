@@ -750,7 +750,7 @@ impl<'a> FilePatch<'a> {
 
         // Rollback must apply cleanly. If not, we have a bug somewhere.
         if !ok {
-	    use crate::patch::unified::writer::UnifiedPatchWriter;
+            use crate::patch::unified::writer::PatchWriter;
 	    let mut content = Vec::<u8>::new();
 	    let _ = modified_file.write_to(&mut content);
 	    let mut patch = Vec::<u8>::new();

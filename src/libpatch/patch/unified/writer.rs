@@ -6,23 +6,19 @@ use crate::patch::*;
 use crate::patch::unified::*;
 
 
-pub trait UnifiedPatchHunkHeaderWriter {
+pub trait PatchHeaderWriter {
     fn write_header_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error>;
 }
 
-pub trait UnifiedPatchHunkWriter: UnifiedPatchHunkHeaderWriter {
+pub trait PatchWriter {
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error>;
 }
 
-pub trait UnifiedPatchWriter {
-    fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error>;
-}
-
-pub trait UnifiedPatchRejWriter {
+pub trait PatchRejWriter {
     fn write_rej_to<W: Write>(&self, writer: &mut W, report: &FilePatchApplyReport) -> Result<(), io::Error>;
 }
 
-impl UnifiedPatchHunkHeaderWriter for TextHunk<'_> {
+impl PatchHeaderWriter for TextHunk<'_> {
     fn write_header_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         let add_count = self.add.content.len();
         let remove_count = self.remove.content.len();
@@ -49,7 +45,7 @@ impl UnifiedPatchHunkHeaderWriter for TextHunk<'_> {
     }
 }
 
-impl<'a> UnifiedPatchHunkWriter for TextHunk<'a> {
+impl<'a> PatchWriter for TextHunk<'a> {
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         self.write_header_to(writer)?;
 
@@ -178,7 +174,7 @@ fn write_file_patch_header_to<'a, W: Write>(filepatch: &FilePatch<'a>, writer: &
     Ok(())
 }
 
-impl<'a> UnifiedPatchWriter for FilePatch<'a> {
+impl<'a> PatchWriter for FilePatch<'a> {
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         write_file_patch_header_to(self, writer)?;
 
@@ -190,7 +186,7 @@ impl<'a> UnifiedPatchWriter for FilePatch<'a> {
     }
 }
 
-impl<'a> UnifiedPatchRejWriter for FilePatch<'a> {
+impl<'a> PatchRejWriter for FilePatch<'a> {
     fn write_rej_to<W: Write>(&self, writer: &mut W, report: &FilePatchApplyReport) -> Result<(), io::Error> {
         if report.ok() {
             return Ok(())
@@ -208,7 +204,7 @@ impl<'a> UnifiedPatchRejWriter for FilePatch<'a> {
     }
 }
 
-impl<'a> UnifiedPatchWriter for Patch<'a> {
+impl<'a> PatchWriter for Patch<'a> {
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         writer.write_all(self.header)?;
 

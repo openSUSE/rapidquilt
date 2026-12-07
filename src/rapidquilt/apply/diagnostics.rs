@@ -27,7 +27,7 @@ use libpatch::patch::{
     HunkPosition,
     PatchDirection
 };
-use libpatch::patch::unified::writer::UnifiedPatchHunkHeaderWriter;
+use libpatch::patch::unified::writer::PatchHeaderWriter;
 use libpatch::patch::FilePatchApplyReport;
 
 use crate::apply::common::*;
