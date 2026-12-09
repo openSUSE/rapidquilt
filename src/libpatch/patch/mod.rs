@@ -151,19 +151,6 @@ impl<'a, 'hunk> TextHunkView<'a, 'hunk> {
         }
     }
 
-    pub fn with_no_suffix(hunk: &'hunk TextHunk<'a>, direction: PatchDirection, fuzz: usize) -> Self {
-	let remaining_context = max(hunk.prefix_context, hunk.suffix_context).saturating_sub(fuzz);
-	let prefix_fuzz = hunk.prefix_context.saturating_sub(remaining_context);
-
-	Self {
-	    hunk,
-	    fuzz,
-	    prefix_fuzz,
-	    suffix_fuzz: hunk.suffix_context,
-	    direction,
-	}
-    }
-
     fn remove_part(&self) -> &HunkPart<'a> {
         match self.direction {
             PatchDirection::Forward => &self.hunk.remove,
@@ -801,30 +788,10 @@ Apply report:
                     apply_report: &FilePatchApplyReport)
                     -> bool
     {
-	let mut ok = true;
-
-        for (hunk, apply_hunk_report) in self.hunks.iter().zip(apply_report.hunk_reports.iter()) {
-            let (fuzz, rollback_line) =
-		match apply_hunk_report {
-                    // If the hunk applied, pick the specific fuzz level
-                    &HunkApplyReport::Applied { fuzz, line, .. } => (fuzz, line),
-
-                    // If the hunk failed to apply, skip it now.
-                    &HunkApplyReport::Failed(..) => continue,
-		};
-
-            // Attempt to apply the hunk ignoring trailing context...
-            let hunk_view = TextHunkView::with_no_suffix(hunk, direction, fuzz);
-
-            let hunk_report = try_apply_hunk(&hunk_view, modified_file,
-					     rollback_line + hunk_view.prefix_fuzz, false, 0);
-	    match hunk_report {
-		HunkApplyReport::Failed(..) => ok = false,
-		_ => hunk_report.commit(modified_file, hunk, direction),
-	    }
+        for (hunk, apply_hunk_report) in self.hunks().iter().zip(apply_report.hunk_reports().iter()) {
+            apply_hunk_report.commit(modified_file, hunk, direction);
         }
-
-        ok
+        true
     }
 }
 
