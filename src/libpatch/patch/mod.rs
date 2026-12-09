@@ -383,31 +383,24 @@ struct FilePatchApplyParams<'patch> {
     fn_analysis_note: &'patch dyn Fn(&dyn Note, &FilePatch),
 }
 
-/// The result of applying a `FilePatch`
+/// The result of patching file content
 #[derive(Debug)]
-pub struct FilePatchApplyReport {
+pub struct ContentApplyReport {
     any_failed: bool,
     hunk_reports: Vec<HunkApplyReport>,
-    direction: PatchDirection,
-    max_fuzz: usize,
-    previous_permissions: Option<fs::Permissions>,
 }
 
-impl FilePatchApplyReport {
+impl ContentApplyReport {
     /// Create a report for given amount of hunks
-    fn new_with_capacity(params: &FilePatchApplyParams, capacity: usize) -> Self {
+    fn new_with_capacity(capacity: usize) -> Self {
         Self {
             hunk_reports: Vec::with_capacity(capacity),
             any_failed: false,
-            direction: params.direction,
-            max_fuzz: params.max_fuzz,
-            previous_permissions: None,
         }
     }
 
     /// Create a report with single hunk that succeeded
-    fn single_hunk_success(params: &FilePatchApplyParams,
-                           line: usize,
+    fn single_hunk_success(line: usize,
                            offset: isize,
                            fuzz: usize)
                            -> Self
@@ -417,21 +410,14 @@ impl FilePatchApplyReport {
                 line, offset, fuzz,
             }],
             any_failed: false,
-            direction: params.direction,
-            max_fuzz: params.max_fuzz,
-            previous_permissions: None,
         }
     }
 
     /// Create a report with single hunk that failed
-    fn single_hunk_failure(params: &FilePatchApplyParams, reason: HunkApplyFailureReason)
-                           -> Self {
+    fn single_hunk_failure(reason: HunkApplyFailureReason) -> Self {
         Self {
             hunk_reports: vec![HunkApplyReport::Failed(reason)],
             any_failed: true,
-            direction: params.direction,
-            max_fuzz: params.max_fuzz,
-            previous_permissions: None,
         }
     }
 
@@ -443,14 +429,40 @@ impl FilePatchApplyReport {
         self.hunk_reports.push(hunk_report);
     }
 
+    /// Get the reports for the individual hunks.
+    pub fn hunk_reports(&self) -> &[HunkApplyReport] { &self.hunk_reports }
+
     /// Did the applying went ok? All hunks succeeded?
     pub fn ok(&self) -> bool { !self.any_failed }
 
     /// Did the applying failed? Any hunk failed?
     pub fn failed(&self) -> bool { self.any_failed }
+}
+
+/// The result of applying a `FilePatch`
+#[derive(Debug)]
+pub struct FilePatchApplyReport {
+    content: ContentApplyReport,
+    direction: PatchDirection,
+    max_fuzz: usize,
+    previous_permissions: Option<fs::Permissions>,
+}
+
+impl FilePatchApplyReport {
+    /// Did the applying went ok? All hunks succeeded?
+    pub fn ok(&self) -> bool {
+        self.content.ok()
+    }
+
+    /// Did the applying failed? Any hunk failed?
+    pub fn failed(&self) -> bool {
+        self.content.failed()
+    }
 
     /// Get the reports for the individual hunks.
-    pub fn hunk_reports(&self) -> &[HunkApplyReport] { &self.hunk_reports }
+    pub fn hunk_reports(&self) -> &[HunkApplyReport] {
+        self.content.hunk_reports()
+    }
 
     /// Direction that was used to apply this patch
     pub fn direction(&self) -> PatchDirection {
@@ -702,13 +714,13 @@ impl<'a> FilePatch<'a> {
     fn apply_text(&self,
                   params: &FilePatchApplyParams,
                   modified_file: &mut ModifiedFile<'a>,
-                  hunks: &HunksVec)
+                  hunks: &HunksVec<'a>)
                   -> FilePatchApplyReport
     {
         let kind = self.directed_kind(params.direction);
 
         // Call the appropriate specialized function
-        let mut report = match kind {
+        let content = match kind {
             FilePatchKind::Modify =>
                 self.apply_modify(params, modified_file, hunks),
 
@@ -719,22 +731,20 @@ impl<'a> FilePatch<'a> {
                 self.apply_delete(params, modified_file, hunks),
         };
 
+        let mut report = FilePatchApplyReport {
+            content,
+            direction: params.direction,
+            max_fuzz: params.max_fuzz,
+            previous_permissions: None,
+        };
+
         self.pre_commit(params, &mut report, modified_file);
 
-        match &self.content {
-            PatchContent::Text{ hunks } => {
-                // Commit all changes to the file in reverse order to preserve line numbers.
-                for (hunk, hunk_report) in hunks.iter().zip(report.hunk_reports().iter()).rev() {
-                    hunk_report.commit(modified_file, hunk, params.direction);
-                }
-            }
-
-            PatchContent::GitBinary{ .. } => {
-                if report.ok() {
-                    todo!("commit GIT binary patches");
-                }
-            }
+        // Commit all changes to the file in reverse order to preserve line numbers.
+        for (hunk, hunk_report) in hunks.iter().zip(report.hunk_reports().iter()).rev() {
+            hunk_report.commit(modified_file, hunk, params.direction);
         }
+
         self.commit_deleted(modified_file, params.direction);
 
         self.post_commit(params, &report, modified_file);
@@ -744,19 +754,19 @@ impl<'a> FilePatch<'a> {
 
     /// Apply this `FilePatchKind::Create` patch on the file.
     fn apply_create(&self,
-                    params: &FilePatchApplyParams,
+                    _params: &FilePatchApplyParams,
                     modified_file: &ModifiedFile,
                     hunks: &[TextHunk])
-                    -> FilePatchApplyReport
+                    -> ContentApplyReport
     {
         assert!(hunks.len() == 1);
 
         // If we are creating it, it must be empty.
         if !modified_file.content.is_empty() {
-            return FilePatchApplyReport::single_hunk_failure(params, HunkApplyFailureReason::CreatingFileThatExists);
+            return ContentApplyReport::single_hunk_failure(HunkApplyFailureReason::CreatingFileThatExists);
         }
 
-        FilePatchApplyReport::single_hunk_success(params, 0, 0, 0)
+        ContentApplyReport::single_hunk_success(0, 0, 0)
     }
 
     /// Apply this `FilePatchKind::Delete` patch on the file.
@@ -764,7 +774,7 @@ impl<'a> FilePatch<'a> {
                     params: &FilePatchApplyParams,
                     modified_file: &ModifiedFile,
                     hunks: &[TextHunk])
-                    -> FilePatchApplyReport
+                    -> ContentApplyReport
     {
         assert!(hunks.len() == 1);
 
@@ -775,20 +785,20 @@ impl<'a> FilePatch<'a> {
 
         // If we are deleting it, it must contain exactly what we want to remove.
         if expected_content != &modified_file.content {
-            return FilePatchApplyReport::single_hunk_failure(params, HunkApplyFailureReason::DeletingFileThatDoesNotMatch);
+            return ContentApplyReport::single_hunk_failure(HunkApplyFailureReason::DeletingFileThatDoesNotMatch);
         }
 
-        FilePatchApplyReport::single_hunk_success(params, 0, 0, 0)
+        ContentApplyReport::single_hunk_success(0, 0, 0)
     }
 
     /// Apply this `FilePatchKind::Modify` patch on the file.
-    fn apply_modify(&self, params: &FilePatchApplyParams,
+    fn apply_modify(&self,
+                    params: &FilePatchApplyParams,
                     modified_file: &ModifiedFile,
                     hunks: &[TextHunk])
-                    -> FilePatchApplyReport
+                    -> ContentApplyReport
     {
-        let mut report = FilePatchApplyReport::new_with_capacity(params, hunks.len());
-
+        let mut report = ContentApplyReport::new_with_capacity(hunks.len());
         let mut last_hunk_offset = 0isize;
 
         // This adds artificial limitation on ordering of hunks to replicate the behavior of patch.
@@ -843,9 +853,31 @@ impl<'a> FilePatch<'a> {
     }
 
     fn apply_git_binary(&self,
-                        _params: &FilePatchApplyParams,
-                        _modified_file: &mut ModifiedFile)
+                        params: &FilePatchApplyParams,
+                        modified_file: &mut ModifiedFile)
                         -> FilePatchApplyReport
+    {
+        let content = self.prepare_git_binary(params, modified_file);
+        let mut report = FilePatchApplyReport {
+            content,
+            direction: params.direction,
+            max_fuzz: params.max_fuzz,
+            previous_permissions: None,
+        };
+
+        self.pre_commit(params, &mut report, modified_file);
+        // TODO: Commit the hunk here
+        self.commit_deleted(modified_file, params.direction);
+        self.post_commit(params, &report, modified_file);
+
+        report
+    }
+
+    /// Prepare this GIT binary hunk for commit.
+    fn prepare_git_binary(&self,
+                          _params: &FilePatchApplyParams,
+                          _modified_file: &mut ModifiedFile)
+                          -> ContentApplyReport
     {
         todo!("apply GIT binary patches")
     }
