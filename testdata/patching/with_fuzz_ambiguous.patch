@@ -1,0 +1,21 @@
+fuzz: 2
+
+This patch does not apply without fuzz, but after subtracting two
+lines from the context, the remaining part is small enough to
+match multiple places in the original file.
+
+--- file2.in	2026-12-09 15:49:40.609351736 +0100
++++ with_fuzz_ambiguous.out	2026-12-09 15:50:11.217650106 +0100
+@@ -8,9 +8,9 @@
+ xxx this line does not match, but will be ignored thanks to fuzz 2!
+ xxx this line does not match, but will be ignored thanks to fuzz 2!
+ bbbb
+-aaa
+-bbbb
+-aaa
++aaa  -patched
++bbbb -patched
++aaa  -patched
+ bbbb
+ yyy this line does not match, but will be ignored thanks to fuzz 2!
+ yyy this line does not match, but will be ignored thanks to fuzz 2!

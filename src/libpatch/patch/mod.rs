@@ -189,12 +189,12 @@ impl<'a, 'hunk, Line> HunkView<'a, 'hunk, Line> {
     pub fn remove_content(&self) -> &[Line] {
         &self.remove_part().content[self.prefix_fuzz..(self.remove_part().content.len() - self.suffix_fuzz)]
     }
-    pub fn remove_target_line(&self) -> usize { self.remove_part().target_line }
+    pub fn remove_target_line(&self) -> usize { self.remove_part().target_line.saturating_add(self.prefix_fuzz) }
 
     pub fn add_content(&self) -> &[Line] {
         &self.add_part().content[self.prefix_fuzz..(self.add_part().content.len() - self.suffix_fuzz)]
     }
-    pub fn add_target_line(&self) -> usize { self.add_part().target_line }
+    pub fn add_target_line(&self) -> usize { self.add_part().target_line.saturating_add(self.prefix_fuzz) }
 
     pub fn prefix_context(&self) -> usize { self.hunk.prefix_context - self.prefix_fuzz }
     pub fn suffix_context(&self) -> usize { self.hunk.suffix_context - self.suffix_fuzz }
@@ -205,7 +205,7 @@ impl<'a, 'hunk, Line> HunkView<'a, 'hunk, Line> {
         //             context (after applying fuzz) must apply at the end of the file."
 
         if self.prefix_context() < self.suffix_context() &&
-           self.remove_target_line() == 0 // Note that we are numbering lines from 0, so this is the "line number 1" the manual talks about.
+            self.remove_part().target_line == 0
         {
             return HunkPosition::Start;
         }
@@ -352,7 +352,7 @@ fn try_apply_hunk(
 
     // Report success
     HunkApplyReport::Applied {
-        line: target_line,
+        line: target_line.saturating_sub(hunk_view.prefix_fuzz),
         offset,
         fuzz: hunk_view.fuzz(),
     }
@@ -373,13 +373,17 @@ impl HunkApplyReport {
 		      hunk: &TextHunk<'a>,
 		      direction: PatchDirection)
     {
-	if let &HunkApplyReport::Applied { line, fuzz, .. } = self {
-	    let hunk_view = hunk.view(direction, fuzz);
-	    let prefix_len = hunk_view.prefix_context();
-	    let suffix_len = hunk_view.suffix_context();
-	    let range = (line + prefix_len)..(line + hunk_view.remove_content().len() - suffix_len);
+	if let &HunkApplyReport::Applied { line, .. } = self {
+            let (add, remove) = match direction {
+                PatchDirection::Forward => (&hunk.add, &hunk.remove),
+                PatchDirection::Revert  => (&hunk.remove, &hunk.add),
+            };
+	    let prefix_len = hunk.prefix_context;
+	    let suffix_len = hunk.suffix_context;
+	    let range = (line + prefix_len)..(line + remove.content.len() - suffix_len);
+            let replace_with = &add.content[prefix_len..(add.content.len() - suffix_len)];
 	    // Note: cloned just makes `&[u8]` out of `&&[u8]`, no real cloning here.
-	    modified_file.content.splice(range, hunk_view.add_content()[prefix_len..(hunk_view.add_content().len() - suffix_len)].iter().cloned());
+	    modified_file.content.splice(range, replace_with.iter().cloned());
 	}
     }
 }
@@ -715,7 +719,7 @@ impl<'a> TextFilePatch<'a> {
                 // any more fuzz levels.
                 if let Some(HunkApplyReport::Applied { line, offset, .. }) = hunk_report {
                     last_hunk_offset = offset;
-                    min_modify_line = line + remove_content.len() - hunk_view.suffix_context();
+                    min_modify_line = line + hunk_view.remove_part().content.len() - hunk.suffix_context;
                     break;
                 }
             }
@@ -828,7 +832,7 @@ Apply report:
             let hunk_view = HunkView::with_no_suffix(hunk, direction, fuzz);
 
             let hunk_report = try_apply_hunk(&hunk_view, modified_file,
-					     rollback_line, false, 0);
+					     rollback_line + hunk_view.prefix_fuzz, false, 0);
 	    match hunk_report {
 		HunkApplyReport::Failed(..) => ok = false,
 		_ => hunk_report.commit(modified_file, hunk, direction),
