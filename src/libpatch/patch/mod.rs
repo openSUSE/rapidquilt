@@ -373,7 +373,7 @@ impl HunkApplyReport {
 		      hunk: &TextHunk<'a>,
 		      direction: PatchDirection)
     {
-	if let HunkApplyReport::Applied { line, fuzz, .. } = *self {
+	if let &HunkApplyReport::Applied { line, fuzz, .. } = self {
 	    let hunk_view = hunk.view(direction, fuzz);
 	    let prefix_len = hunk_view.prefix_context();
 	    let suffix_len = hunk_view.suffix_context();
@@ -816,12 +816,12 @@ Apply report:
 
         for (hunk, apply_hunk_report) in self.hunks.iter().zip(apply_report.hunk_reports.iter()) {
             let (fuzz, rollback_line) =
-		match *apply_hunk_report {
+		match apply_hunk_report {
                     // If the hunk applied, pick the specific fuzz level
-                    HunkApplyReport::Applied { fuzz, line, .. } => (fuzz, line),
+                    &HunkApplyReport::Applied { fuzz, line, .. } => (fuzz, line),
 
                     // If the hunk failed to apply, skip it now.
-                    HunkApplyReport::Failed(..) => continue,
+                    &HunkApplyReport::Failed(..) => continue,
 		};
 
             // Attempt to apply the hunk ignoring trailing context...
