@@ -739,39 +739,6 @@ impl<'a> FilePatch<'a> {
         assert!(self.hunks.len() == apply_report.hunk_reports().len());
 
 	let direction = direction.opposite();
-        let kind = self.directed_kind(direction);
-
-        // Call the appropriate specialized function
-        let ok = match kind {
-            FilePatchKind::Modify =>
-                true,
-
-            FilePatchKind::Create =>
-                self.rollback_delete(modified_file, direction, apply_report),
-
-            FilePatchKind::Delete =>
-                self.rollback_create(modified_file, direction, apply_report),
-        };
-
-        // Rollback must apply cleanly. If not, we have a bug somewhere.
-        if !ok {
-            use crate::patch::unified::writer::PatchWriter;
-	    let mut content = Vec::<u8>::new();
-	    let _ = modified_file.write_to(&mut content);
-	    let mut patch = Vec::<u8>::new();
-	    let _ = self.write_to(&mut patch);
-            panic!(r#"
-File {:?}
-{}
-{}
-Rapidquilt attempted to rollback a patch and that failed. This is a bug.
-Apply report:
-{:?}"#,
-		   self.new_filename(),
-		   String::from_utf8_lossy(&content),
-		   String::from_utf8_lossy(&patch),
-		   apply_report);
-        }
 
         // Commit all changes in the opposite direction
         for (hunk, hunk_report) in self.hunks.iter().zip(apply_report.hunk_reports().iter()) {
@@ -781,28 +748,6 @@ Apply report:
 
         // Restore the original file mode
         modified_file.permissions = apply_report.previous_permissions.clone();
-    }
-
-    /// Roll back this `FilePatchKind::Delete` patch on the file.
-    fn rollback_delete(&self,
-                    modified_file: &mut ModifiedFile<'a>,
-                    direction: PatchDirection,
-                    apply_report: &FilePatchApplyReport)
-                    -> bool
-    {
-	apply_report.failed() ||
-	    self.apply_create(modified_file, direction, 0).ok()
-    }
-
-    /// Roll back this `FilePatchKind::Create` patch on the file.
-    fn rollback_create(&self,
-                    modified_file: &mut ModifiedFile,
-                    direction: PatchDirection,
-                    apply_report: &FilePatchApplyReport)
-                    -> bool
-    {
-	apply_report.failed() ||
-	    self.apply_delete(modified_file, direction, 0).ok()
     }
 }
 
