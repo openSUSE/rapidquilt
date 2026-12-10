@@ -559,6 +559,26 @@ impl<'a> FilePatch<'a> {
         }
     }
 
+    // Commit the deletion flag of a modified_file.
+    fn commit_deleted(&self,
+                      modified_file: &mut ModifiedFile,
+                      direction: PatchDirection)
+    {
+        let kind = self.directed_kind(direction);
+
+        if kind == FilePatchKind::Create {
+            modified_file.deleted = false;
+        } else if kind == FilePatchKind::Delete {
+            let target_filename = match direction {
+                PatchDirection::Forward => &self.new_filename,
+                PatchDirection::Revert => &self.old_filename,
+            };
+            if target_filename.is_none() {
+                modified_file.deleted = true;
+            }
+        }
+    }
+
     /// Apply (or revert - based on `direction`) this patch to the `modified_file` using the given `max_fuzz`.
     pub fn apply(&self,
                  modified_file: &mut ModifiedFile<'a>,
@@ -601,6 +621,7 @@ impl<'a> FilePatch<'a> {
         for (hunk, hunk_report) in self.hunks.iter().zip(report.hunk_reports().iter()).rev() {
             hunk_report.commit(modified_file, hunk, direction);
         }
+        self.commit_deleted(modified_file, direction);
 
         analyses.after_modifications(modified_file, self, direction, &report, fn_analysis_note);
 
@@ -620,9 +641,6 @@ impl<'a> FilePatch<'a> {
         if !modified_file.content.is_empty() {
             return FilePatchApplyReport::single_hunk_failure(HunkApplyFailureReason::CreatingFileThatExists, direction, max_fuzz);
         }
-
-        // Just copy in it the content of our single hunk and we are done.
-        modified_file.deleted = false;
 
         FilePatchApplyReport::single_hunk_success(0, 0, 0, direction, max_fuzz)
     }
@@ -644,15 +662,6 @@ impl<'a> FilePatch<'a> {
         // If we are deleting it, it must contain exactly what we want to remove.
         if expected_content != &modified_file.content {
             return FilePatchApplyReport::single_hunk_failure(HunkApplyFailureReason::DeletingFileThatDoesNotMatch, direction, max_fuzz);
-        }
-
-        // Just delete everything and we are done
-        let target_filename = match direction {
-            PatchDirection::Forward => &self.new_filename,
-            PatchDirection::Revert => &self.old_filename,
-        };
-        if target_filename.is_none() {
-            modified_file.deleted = true;
         }
 
         FilePatchApplyReport::single_hunk_success(0, 0, 0, direction, max_fuzz)
@@ -768,6 +777,7 @@ Apply report:
         for (hunk, hunk_report) in self.hunks.iter().zip(apply_report.hunk_reports().iter()) {
             hunk_report.commit(modified_file, hunk, direction);
         }
+        self.commit_deleted(modified_file, direction);
 
         // Restore the original file mode
         modified_file.permissions = apply_report.previous_permissions.clone();
