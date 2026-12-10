@@ -28,7 +28,7 @@ thiserror = "2"
 anyhow = "1.0"
 getopts = "0.2"
 itertools = "0.14"
-jemallocator = "0.5"
+tikv-jemallocator = "0.6"
 libc = "0.2"
 memchr = { version = "2.7", features = ["libc"] }
 pathfinding = "3"

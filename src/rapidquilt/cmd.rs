@@ -27,21 +27,23 @@ use crate::arena::{Arena, FileArena};
 #[cfg(unix)]
 use crate::arena::MmapArena;
 
-
-// Jemalloc has much better performance in multi threaded use than system allocator (at least on
-// linux). This may change in the future, so this may be reverted, but make measurements first.
+// Tikv-jemalloc has much better performance in multi threaded use than system allocator (at least
+// on linux). This may change in the future, so this may be reverted, but make measurements first.
 //
-// Example benchmark on openSUSE Leap 15.0, 8 core Intel Xeon E5-1620 applying
-// 44247 patches of SUSE's kernel-source branch SLE15-SP1:
+// Example benchmark on Marvell ThunderX2, 64 threads pushing synthetic series
+// (200 files, 2000 patches x 20 files x 2 hunks, mean of 6 runs):
 //
-// threads    system allocator    jemalloc
-//       1               5.2 s       5.1 s
-//       2               3.6 s       2.7 s
-//       4               3.0 s       1.6 s
-//       8               3.0 s       1.2 s
+// allocator                            mean push time
+//   system allocator                          ~1010 ms
+//   jemalloc 0.5 (previous)                     ~640 ms
+//   tikv-jemalloc 0.6                           ~627 ms
+//   tikv-jemalloc 0.6, LG_PAGE=16               ~725 ms
+//
+// Build aarch64 targets that must run on 64 KiB-page kernels with
+// JEMALLOC_SYS_WITH_LG_PAGE=16; the resulting binary also runs on 4 KiB kernels.
 //
 #[global_allocator]
-static ALLOC: jemallocator::Jemalloc = jemallocator::Jemalloc;
+static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 
 const DEFAULT_PATCH_STRIP: usize = 1;
