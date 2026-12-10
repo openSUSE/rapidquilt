@@ -640,17 +640,18 @@ impl<'a> FilePatch<'a> {
             fn_analysis_note,
         };
         let kind = self.directed_kind(direction);
+        let hunks = &self.hunks;
 
         // Call the appropriate specialized function
         let mut report = match kind {
             FilePatchKind::Modify =>
-                self.apply_modify(&params, modified_file),
+                self.apply_modify(&params, modified_file, hunks),
 
             FilePatchKind::Create =>
-                self.apply_create(&params, modified_file),
+                self.apply_create(&params, modified_file, hunks),
 
             FilePatchKind::Delete =>
-                self.apply_delete(&params, modified_file),
+                self.apply_delete(&params, modified_file, hunks),
         };
 
         self.pre_commit(&params, &mut report, modified_file);
@@ -669,10 +670,11 @@ impl<'a> FilePatch<'a> {
     /// Apply this `FilePatchKind::Create` patch on the file.
     fn apply_create(&self,
                     params: &FilePatchApplyParams,
-                    modified_file: &ModifiedFile)
+                    modified_file: &ModifiedFile,
+                    hunks: &[TextHunk])
                     -> FilePatchApplyReport
     {
-        assert!(self.hunks.len() == 1);
+        assert!(hunks.len() == 1);
 
         // If we are creating it, it must be empty.
         if !modified_file.content.is_empty() {
@@ -685,14 +687,15 @@ impl<'a> FilePatch<'a> {
     /// Apply this `FilePatchKind::Delete` patch on the file.
     fn apply_delete(&self,
                     params: &FilePatchApplyParams,
-                    modified_file: &ModifiedFile)
+                    modified_file: &ModifiedFile,
+                    hunks: &[TextHunk])
                     -> FilePatchApplyReport
     {
-        assert!(self.hunks.len() == 1);
+        assert!(hunks.len() == 1);
 
         let expected_content = match params.direction {
-            PatchDirection::Forward => &self.hunks[0].remove.content,
-            PatchDirection::Revert => &self.hunks[0].add.content,
+            PatchDirection::Forward => &hunks[0].remove.content,
+            PatchDirection::Revert => &hunks[0].add.content,
         };
 
         // If we are deleting it, it must contain exactly what we want to remove.
@@ -704,12 +707,12 @@ impl<'a> FilePatch<'a> {
     }
 
     /// Apply this `FilePatchKind::Modify` patch on the file.
-    fn apply_modify(&self,
-                    params: &FilePatchApplyParams,
-                    modified_file: &ModifiedFile)
+    fn apply_modify(&self, params: &FilePatchApplyParams,
+                    modified_file: &ModifiedFile,
+                    hunks: &[TextHunk])
                     -> FilePatchApplyReport
     {
-        let mut report = FilePatchApplyReport::new_with_capacity(params, self.hunks.len());
+        let mut report = FilePatchApplyReport::new_with_capacity(params, hunks.len());
 
         let mut last_hunk_offset = 0isize;
 
@@ -721,7 +724,7 @@ impl<'a> FilePatch<'a> {
         // modifications from the previous hunks.
         let mut min_modify_line = 0;
 
-        for hunk in self.hunks.iter() {
+        for hunk in hunks.iter() {
             let mut hunk_report: Option<HunkApplyReport> = None;
 
             // Consider fuzz 0 up to given maximum fuzz, but no more than what is useable for this hunk
