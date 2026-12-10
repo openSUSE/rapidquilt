@@ -209,6 +209,16 @@ pub enum FilePatchKind {
     Delete,
 }
 
+impl FilePatchKind {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Create => Self::Delete,
+            Self::Delete => Self::Create,
+            _ => self,
+        }
+    }
+}
+
 /// Is the patch being applied forward = normally, or reverted.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum PatchDirection {
@@ -540,6 +550,15 @@ impl<'a> FilePatch<'a> {
         self.hunks.iter().map(TextHunk::max_useable_fuzz).max().unwrap_or(0)
     }
 
+    // Return the kind of patch, taking direction into account
+    pub fn directed_kind(&self, direction: PatchDirection) -> FilePatchKind {
+        if direction == PatchDirection::Revert {
+            self.kind.opposite()
+        } else {
+            self.kind
+        }
+    }
+
     /// Apply (or revert - based on `direction`) this patch to the `modified_file` using the given `max_fuzz`.
     pub fn apply(&self,
                  modified_file: &mut ModifiedFile<'a>,
@@ -549,17 +568,17 @@ impl<'a> FilePatch<'a> {
                  fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
                  -> FilePatchApplyReport
     {
+        let kind = self.directed_kind(direction);
+
         // Call the appropriate specialized function
-        let mut report = match (self.kind, direction) {
-            (FilePatchKind::Modify, _) =>
+        let mut report = match kind {
+            FilePatchKind::Modify =>
                 self.apply_modify(modified_file, direction, max_fuzz, analyses, fn_analysis_note),
 
-            (FilePatchKind::Create, PatchDirection::Forward) |
-            (FilePatchKind::Delete, PatchDirection::Revert) =>
+            FilePatchKind::Create =>
                 self.apply_create(modified_file, direction, max_fuzz),
 
-            (FilePatchKind::Delete, PatchDirection::Forward) |
-            (FilePatchKind::Create, PatchDirection::Revert) =>
+            FilePatchKind::Delete =>
                 self.apply_delete(modified_file, direction, max_fuzz),
         };
 
@@ -720,18 +739,17 @@ impl<'a> FilePatch<'a> {
         assert!(self.hunks.len() == apply_report.hunk_reports().len());
 
 	let direction = direction.opposite();
+        let kind = self.directed_kind(direction);
 
         // Call the appropriate specialized function
-        let ok = match (self.kind, direction) {
-            (FilePatchKind::Modify, _) =>
+        let ok = match kind {
+            FilePatchKind::Modify =>
                 self.rollback_modify(modified_file, direction, apply_report),
 
-            (FilePatchKind::Create, PatchDirection::Forward) |
-            (FilePatchKind::Delete, PatchDirection::Revert) =>
+            FilePatchKind::Create =>
                 self.rollback_delete(modified_file, direction, apply_report),
 
-            (FilePatchKind::Delete, PatchDirection::Forward) |
-            (FilePatchKind::Create, PatchDirection::Revert) =>
+            FilePatchKind::Delete =>
                 self.rollback_create(modified_file, direction, apply_report),
         };
 
