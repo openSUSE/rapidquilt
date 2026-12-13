@@ -9,4 +9,4 @@ mod search;
 
 pub use self::lines_with_endings::*;
 pub use self::search::Searcher;
-pub use self::git_hash::GitBlobHash;
+pub use self::git_hash::{GitBlobHash, git_hash_prefix};
