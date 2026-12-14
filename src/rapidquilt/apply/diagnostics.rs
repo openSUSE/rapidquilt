@@ -157,6 +157,9 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
 
                             HunkApplyFailureReason::MisorderedHunks =>
                                 Some("Misordered hunks! The hunk would modify content before (or overlapping) some previous hunk."),
+
+                            HunkApplyFailureReason::MissingGitBinaryReverseHunk =>
+                                Some("Can not reverse-apply a GIT binary patch without the reverse hunk."),
                         };
 
                         if let Some(reason_str) = reason_str {

@@ -243,6 +243,7 @@ pub enum HunkApplyFailureReason {
     CreatingFileThatExists,
     DeletingFileThatDoesNotMatch,
     MisorderedHunks,
+    MissingGitBinaryReverseHunk,
 }
 
 /// The result of applying a `Hunk`.
@@ -717,8 +718,8 @@ impl<'a> FilePatch<'a> {
             PatchContent::Text{ hunks } =>
                 self.apply_text(&params, modified_file, hunks),
 
-            PatchContent::GitBinary{ .. } =>
-                self.apply_git_binary(&params, modified_file),
+            PatchContent::GitBinary{ forward, reverse } =>
+                self.apply_git_binary(&params, modified_file, forward, reverse),
         }
     }
 
@@ -876,10 +877,12 @@ impl<'a> FilePatch<'a> {
 
     fn apply_git_binary(&self,
                         params: &FilePatchApplyParams,
-                        modified_file: &mut ModifiedFile)
+                        modified_file: &mut ModifiedFile,
+                        forward: &GitBinaryHunk,
+                        reverse: &Option<GitBinaryHunk>)
                         -> FilePatchApplyReport
     {
-        let content = self.prepare_git_binary(params, modified_file);
+        let content = self.prepare_git_binary(params, modified_file, forward, reverse);
         let mut report = FilePatchApplyReport {
             content,
             direction: params.direction,
@@ -897,10 +900,20 @@ impl<'a> FilePatch<'a> {
 
     /// Prepare this GIT binary hunk for commit.
     fn prepare_git_binary(&self,
-                          _params: &FilePatchApplyParams,
-                          _modified_file: &mut ModifiedFile)
+                          params: &FilePatchApplyParams,
+                          _modified_file: &mut ModifiedFile,
+                          forward: &GitBinaryHunk,
+                          reverse: &Option<GitBinaryHunk>)
                           -> ContentApplyReport
     {
+        let hunk = match params.direction {
+            PatchDirection::Forward => Some(forward),
+            PatchDirection::Revert  => reverse.as_ref(),
+        };
+        let Some(hunk) = hunk else {
+            return ContentApplyReport::git_binary_failure(HunkApplyFailureReason::MissingGitBinaryReverseHunk);
+        };
+
         todo!("apply GIT binary patches")
     }
 
