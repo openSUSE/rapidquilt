@@ -160,6 +160,9 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
 
                             HunkApplyFailureReason::MissingGitBinaryReverseHunk =>
                                 Some("Can not reverse-apply a GIT binary patch without the reverse hunk."),
+
+                            HunkApplyFailureReason::BadGitHash =>
+                                Some("Object hash in the index line missing, invalid length, or does not match data."),
                         };
 
                         if let Some(reason_str) = reason_str {

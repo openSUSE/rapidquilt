@@ -1,0 +1,19 @@
+From 13b33df57b9f8d5c3e4402903c33846842e2704d Tue Dec 1 00:00:00 2001
+From: Petr Tesarik <ptesarik@suse.com>
+Date: Tue, 1 Dec 2026 11:35:38 +0100
+Subject: Shortened old hash in a GIT binary patch
+
+The old hash is too short for a valid full object hash.
+
+diff --git file.in git-binary-short-old-hash.out
+index 4f6340ecfcf2..18a5131a2bb4ae812d9e7933e71690306c676487 100644
+GIT binary patch
+literal 39
+ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>
+
+literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+
+
+-- 
+2.56.1

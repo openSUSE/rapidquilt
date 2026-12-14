@@ -25,10 +25,15 @@ use std::vec::Vec;
 use std::path::Path;
 
 use derive_builder::Builder;
+use hex;
 use itertools::Itertools;
+use digest::Digest;
+use sha1::Sha1;
+use sha2::Sha256;
 
 use crate::analysis::{Analysis, AnalysisSet, Note};
 use crate::modified_file::ModifiedFile;
+use crate::util::GitBlobHash;
 
 pub mod unified;
 
@@ -244,6 +249,7 @@ pub enum HunkApplyFailureReason {
     DeletingFileThatDoesNotMatch,
     MisorderedHunks,
     MissingGitBinaryReverseHunk,
+    BadGitHash,
 }
 
 /// The result of applying a `Hunk`.
@@ -901,18 +907,50 @@ impl<'a> FilePatch<'a> {
     /// Prepare this GIT binary hunk for commit.
     fn prepare_git_binary(&self,
                           params: &FilePatchApplyParams,
-                          _modified_file: &mut ModifiedFile,
+                          modified_file: &mut ModifiedFile,
                           forward: &GitBinaryHunk,
                           reverse: &Option<GitBinaryHunk>)
                           -> ContentApplyReport
     {
-        let hunk = match params.direction {
-            PatchDirection::Forward => Some(forward),
-            PatchDirection::Revert  => reverse.as_ref(),
+        fn check_hash<T>(blob: &T, expect: &[u8]) -> bool
+        where T: GitBlobHash + ?Sized
+        {
+            let hash = if expect.len() == 2 * Sha1::output_size() {
+                hex::encode(blob.git_hash::<Sha1>())
+            } else if expect.len() == 2 * Sha256::output_size() {
+                hex::encode(blob.git_hash::<Sha256>())
+            } else {
+                return false;
+            };
+            hash.into_bytes().eq_ignore_ascii_case(expect)
+        }
+
+        let (Some(pre_hash), Some(post_hash), hunk) = (match params.direction {
+            PatchDirection::Forward =>
+                (self.old_hash, self.new_hash, Some(forward)),
+
+            PatchDirection::Revert  =>
+                (self.new_hash, self.old_hash, reverse.as_ref()),
+        }) else {
+            return ContentApplyReport::git_binary_failure(HunkApplyFailureReason::BadGitHash);
         };
         let Some(hunk) = hunk else {
             return ContentApplyReport::git_binary_failure(HunkApplyFailureReason::MissingGitBinaryReverseHunk);
         };
+
+        let data = match hunk.header.method {
+            GitBinaryMethod::GitBinaryLiteral =>
+                hunk.payload,
+
+            _ =>
+                todo!("process delta GIT binary hunks"),
+        };
+
+        // Check preimage and postimage hashes
+        if !check_hash(modified_file, pre_hash) ||
+            !check_hash(data, post_hash) {
+            return ContentApplyReport::git_binary_failure(HunkApplyFailureReason::BadGitHash);
+        }
 
         todo!("apply GIT binary patches")
     }
