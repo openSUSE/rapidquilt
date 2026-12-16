@@ -104,6 +104,6 @@ impl<'arena> ModifiedFile<'arena> {
             writer.write_all(line)?;
         }
 
-        Ok(())
+        writer.flush()
     }
 }

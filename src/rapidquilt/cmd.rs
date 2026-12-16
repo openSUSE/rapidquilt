@@ -107,6 +107,7 @@ fn save_applied_patches(config: &ApplyConfig, applied_patches: &[SeriesPatch]) -
     for applied_patch in applied_patches {
         writeln!(file_applied_patches, "{}", applied_patch.filename.display())?;
     }
+    file_applied_patches.flush()?;
     Ok(())
 }
 

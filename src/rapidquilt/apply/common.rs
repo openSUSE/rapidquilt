@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fs::{self, File};
 use std::hash::BuildHasherDefault;
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Write};
 use std::hash::BuildHasher;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -633,8 +633,9 @@ impl<'arena, 'config> AppliedState<'arena, 'config> {
 
                 let mut writer = BufWriter::new(file);
 
-                applied_patch.file_patch.write_rej_to(&mut writer, &applied_patch.report).
-                    with_context(|| ApplyError::SaveRejectFile { filename: rej_filename.clone() })?;
+                applied_patch.file_patch.write_rej_to(&mut writer, &applied_patch.report)
+                    .and_then(|_| writer.flush())
+                    .with_context(|| ApplyError::SaveRejectFile { filename: rej_filename.clone() })?;
             }
 
             self.applied_patches.pop();
