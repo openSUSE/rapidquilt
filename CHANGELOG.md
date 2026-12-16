@@ -1,4 +1,9 @@
-# Unreleased changes
+# Version 0.7.1
+
+* Switch to tikv-jemallocator (fixes #44).
+* Flush buffered writers to check for errors.
+* Make buffer write size configurable with
+  `RAPIDQUILT_WRITE_BUFFER_SIZE`.
 
 # Version 0.7.0
 
