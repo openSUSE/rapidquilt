@@ -635,7 +635,7 @@ impl<'arena, 'config> AppliedState<'arena, 'config> {
 
                 applied_patch.file_patch.write_rej_to(&mut writer, &applied_patch.report)
                     .and_then(|_| writer.flush())
-                    .with_context(|| ApplyError::SaveRejectFile { filename: rej_filename.clone() })?;
+                    .with_context(|| ApplyError::SaveRejectFile { filename: rej_filename })?;
             }
 
             self.applied_patches.pop();
