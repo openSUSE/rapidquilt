@@ -184,6 +184,10 @@ impl<'a> PatchWriter for FilePatch<'a> {
                     hunk.write_to(writer)?;
                 }
             }
+
+            PatchContent::GitBinary{ .. } => {
+                todo!("PatchWriter for GIT binary patches");
+            }
         }
 
         Ok(())
@@ -205,6 +209,10 @@ impl<'a> PatchRejWriter for FilePatch<'a> {
                         hunk.write_to(writer)?;
                     }
                 }
+            }
+
+            PatchContent::GitBinary{ .. } => {
+                todo!("PatchRejWriter for GIT binary patches");
             }
         }
 

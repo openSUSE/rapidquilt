@@ -468,6 +468,8 @@ pub enum PatchContent<'a> {
     Text {
         hunks: HunksVec<'a>,
     },
+    GitBinary {
+    },
 }
 
 impl<'a> Default for PatchContent<'a> {
@@ -541,6 +543,7 @@ impl<'a> FilePatch<'a> {
         use PatchContent::*;
         match &self.content {
             Text{ hunks } => hunks,
+            GitBinary{ .. } => <&[TextHunk]>::default(),
         }
     }
 
@@ -578,6 +581,7 @@ impl<'a> FilePatch<'a> {
         use PatchContent::*;
         match &self.content {
             Text{ hunks } => hunks.iter().map(TextHunk::max_useable_fuzz).max().unwrap_or(0),
+            GitBinary{ .. } => 0,
         }
     }
 
@@ -662,30 +666,57 @@ impl<'a> FilePatch<'a> {
             analyses,
             fn_analysis_note,
         };
-        let kind = self.directed_kind(direction);
-        let hunks = self.hunks();
+
+        // Call a type-specific function
+        match &self.content {
+            PatchContent::Text{ hunks } =>
+                self.apply_text(&params, modified_file, hunks),
+
+            PatchContent::GitBinary{ .. } =>
+                self.apply_git_binary(&params, modified_file),
+        }
+    }
+
+    /// Apply this text patch on the file.
+    fn apply_text(&self,
+                  params: &FilePatchApplyParams,
+                  modified_file: &mut ModifiedFile<'a>,
+                  hunks: &HunksVec)
+                  -> FilePatchApplyReport
+    {
+        let kind = self.directed_kind(params.direction);
 
         // Call the appropriate specialized function
         let mut report = match kind {
             FilePatchKind::Modify =>
-                self.apply_modify(&params, modified_file, hunks),
+                self.apply_modify(params, modified_file, hunks),
 
             FilePatchKind::Create =>
-                self.apply_create(&params, modified_file, hunks),
+                self.apply_create(params, modified_file, hunks),
 
             FilePatchKind::Delete =>
-                self.apply_delete(&params, modified_file, hunks),
+                self.apply_delete(params, modified_file, hunks),
         };
 
-        self.pre_commit(&params, &mut report, modified_file);
+        self.pre_commit(params, &mut report, modified_file);
 
-        // Commit all changes to the file in reverse order to preserve line numbers.
-        for (hunk, hunk_report) in hunks.iter().zip(report.hunk_reports().iter()).rev() {
-            hunk_report.commit(modified_file, hunk, direction);
+        match &self.content {
+            PatchContent::Text{ hunks } => {
+                // Commit all changes to the file in reverse order to preserve line numbers.
+                for (hunk, hunk_report) in hunks.iter().zip(report.hunk_reports().iter()).rev() {
+                    hunk_report.commit(modified_file, hunk, params.direction);
+                }
+            }
+
+            PatchContent::GitBinary{ .. } => {
+                if report.ok() {
+                    todo!("commit GIT binary patches");
+                }
+            }
         }
-        self.commit_deleted(modified_file, direction);
+        self.commit_deleted(modified_file, params.direction);
 
-        self.post_commit(&params, &report, modified_file);
+        self.post_commit(params, &report, modified_file);
 
         report
     }
@@ -790,6 +821,14 @@ impl<'a> FilePatch<'a> {
         report
     }
 
+    fn apply_git_binary(&self,
+                        _params: &FilePatchApplyParams,
+                        _modified_file: &mut ModifiedFile)
+                        -> FilePatchApplyReport
+    {
+        todo!("apply GIT binary patches")
+    }
+
     /// Rollback the application (or the revertion - based on direction) of this patch from the `modified_file`
     /// using the information from the `apply_report`.
     pub fn rollback(&self,
@@ -803,8 +842,18 @@ impl<'a> FilePatch<'a> {
 	let direction = direction.opposite();
 
         // Commit all changes in the opposite direction
-        for (hunk, hunk_report) in hunks.iter().zip(apply_report.hunk_reports().iter()) {
-            hunk_report.commit(modified_file, hunk, direction);
+        match &self.content {
+            PatchContent::Text{ hunks } => {
+                for (hunk, hunk_report) in hunks.iter().zip(apply_report.hunk_reports().iter()) {
+                    hunk_report.commit(modified_file, hunk, direction);
+                }
+            }
+
+            PatchContent::GitBinary{ .. } => {
+                if apply_report.ok() {
+                    todo!("rollback GIT binary patches");
+                }
+            }
         }
         self.commit_deleted(modified_file, direction);
 
