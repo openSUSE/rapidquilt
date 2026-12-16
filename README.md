@@ -59,6 +59,9 @@ only the `push` command. The goal is to be very fast.
 
         -h, --help          print this help menu
 
+`RAPIDQUILT_WRITE_BUFFER_SIZE` sets the buffer size in bytes for writing
+modified files and backups (default: 65536). Each worker uses its own buffer.
+
 
 ## Limitations compared to quilt & patch
 

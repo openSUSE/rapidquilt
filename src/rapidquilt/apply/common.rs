@@ -110,7 +110,7 @@ where P: AsRef<Path>,
 }
 
 // Save a single ModifiedFile content to a given path
-fn save_file(file: &ModifiedFile, path: &Path)
+fn save_file(file: &ModifiedFile, path: &Path, write_buffer_size: usize)
              -> Result<(), io::Error>
 {
     #[cfg(unix)]
@@ -148,7 +148,7 @@ fn save_file(file: &ModifiedFile, path: &Path)
                         .open(fp)
                 })?;
             let output = named_tmp.as_file_mut();
-            file.write_to(output)?;
+            file.write_to_with_capacity(output, write_buffer_size)?;
 
             // If any patch set non-default permission, set them now
             if let Some(permissions) = &file.permissions {
@@ -219,7 +219,7 @@ pub fn save_modified_file<'arena, H: BuildHasher>(
                 fs::create_dir_all(parent)?;
             }
         }
-        save_file(file, &file_path)?;
+        save_file(file, &file_path, config.write_buffer_size)?;
     }
 
     Ok(())
@@ -354,7 +354,7 @@ pub fn save_backup_file(config: &ApplyConfig,
     // NOTE(unwrap): We know that there is a parent; we built it ourselves.
     let path_parent = real_path.parent().unwrap();
     fs::create_dir_all(path_parent)
-        .and_then(|_| save_file(original_file, &real_path))
+        .and_then(|_| save_file(original_file, &real_path, config.write_buffer_size))
         .with_context(|| ApplyError::SaveQuiltBackupFile { filename: path })?;
 
     Ok(())
