@@ -385,27 +385,24 @@ struct FilePatchApplyParams<'patch> {
 
 /// The result of patching file content
 #[derive(Debug)]
-pub struct ContentApplyReport {
-    any_failed: bool,
-    hunk_reports: Vec<HunkApplyReport>,
+pub enum ContentApplyReport {
+    Text {
+        any_failed: bool,
+        hunk_reports: Vec<HunkApplyReport>,
+    },
+    GitBinary {
+        report: HunkApplyReport,
+    }
 }
 
 impl ContentApplyReport {
-    /// Create a report for given amount of hunks
-    fn new_with_capacity(capacity: usize) -> Self {
-        Self {
-            hunk_reports: Vec::with_capacity(capacity),
-            any_failed: false,
-        }
-    }
-
     /// Create a report with single hunk that succeeded
     fn single_hunk_success(line: usize,
                            offset: isize,
                            fuzz: usize)
                            -> Self
     {
-        Self {
+        Self::Text {
             hunk_reports: vec![HunkApplyReport::Applied {
                 line, offset, fuzz,
             }],
@@ -415,28 +412,32 @@ impl ContentApplyReport {
 
     /// Create a report with single hunk that failed
     fn single_hunk_failure(reason: HunkApplyFailureReason) -> Self {
-        Self {
+        Self::Text {
             hunk_reports: vec![HunkApplyReport::Failed(reason)],
             any_failed: true,
         }
     }
 
-    /// Add a hunk report
-    fn push_hunk_report(&mut self, hunk_report: HunkApplyReport) {
-        if let HunkApplyReport::Failed(..) = hunk_report {
-            self.any_failed = true;
+    /// Get the reports for the individual hunks.
+    pub fn hunk_reports(&self) -> &[HunkApplyReport] {
+        match self {
+            Self::Text{ hunk_reports, .. } => hunk_reports,
+            Self::GitBinary{ report } => std::array::from_ref(report),
         }
-        self.hunk_reports.push(hunk_report);
     }
 
-    /// Get the reports for the individual hunks.
-    pub fn hunk_reports(&self) -> &[HunkApplyReport] { &self.hunk_reports }
-
     /// Did the applying went ok? All hunks succeeded?
-    pub fn ok(&self) -> bool { !self.any_failed }
+    pub fn ok(&self) -> bool {
+        !self.failed()
+    }
 
     /// Did the applying failed? Any hunk failed?
-    pub fn failed(&self) -> bool { self.any_failed }
+    pub fn failed(&self) -> bool {
+        match self {
+            &Self::Text{ any_failed, .. } => any_failed,
+            Self::GitBinary{ report, .. } => matches!(report, HunkApplyReport::Failed(_)),
+        }
+    }
 }
 
 /// The result of applying a `FilePatch`
@@ -798,7 +799,8 @@ impl<'a> FilePatch<'a> {
                     hunks: &[TextHunk])
                     -> ContentApplyReport
     {
-        let mut report = ContentApplyReport::new_with_capacity(hunks.len());
+        let mut hunk_reports = Vec::with_capacity(hunks.len());
+        let mut any_failed = false;
         let mut last_hunk_offset = 0isize;
 
         // This adds artificial limitation on ordering of hunks to replicate the behavior of patch.
@@ -846,10 +848,19 @@ impl<'a> FilePatch<'a> {
                     break;
                 }
             }
-            report.push_hunk_report(hunk_report.expect("No fuzz has been considered!"));
+            let Some(hunk_report) = hunk_report else {
+                unreachable!("No fuzz has been considered!");
+            };
+            if let HunkApplyReport::Failed(_) = hunk_report {
+                any_failed = true;
+            }
+            hunk_reports.push(hunk_report);
         }
 
-        report
+        ContentApplyReport::Text {
+            hunk_reports,
+            any_failed,
+        }
     }
 
     fn apply_git_binary(&self,
@@ -889,21 +900,26 @@ impl<'a> FilePatch<'a> {
                     direction: PatchDirection,
                     apply_report: &FilePatchApplyReport)
     {
-        let hunks = self.hunks();
-        assert!(hunks.len() == apply_report.hunk_reports().len());
-
 	let direction = direction.opposite();
 
         // Commit all changes in the opposite direction
         match &self.content {
             PatchContent::Text{ hunks } => {
-                for (hunk, hunk_report) in hunks.iter().zip(apply_report.hunk_reports().iter()) {
+                let ContentApplyReport::Text{ hunk_reports, .. } = &apply_report.content else {
+                    panic!("FilePatchApplyReport does not match FilePatch");
+                };
+                assert!(hunks.len() == hunk_reports.len());
+
+                for (hunk, hunk_report) in hunks.iter().zip(hunk_reports.iter()) {
                     hunk_report.commit(modified_file, hunk, direction);
                 }
             }
 
             PatchContent::GitBinary{ .. } => {
-                if apply_report.ok() {
+                let ContentApplyReport::GitBinary{ report, .. } = &apply_report.content else {
+                    panic!("FilePatchApplyReport does not match FilePatch");
+                };
+                if let HunkApplyReport::Applied{ .. } = report {
                     todo!("rollback GIT binary patches");
                 }
             }
