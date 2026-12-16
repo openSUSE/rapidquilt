@@ -29,6 +29,7 @@ pub struct ModifiedFile<'a> {
 }
 
 const AVG_LINE_LENGTH: usize = 30; // Heuristics, for initial estimation of line count.
+pub const DEFAULT_WRITE_BUFFER_SIZE: usize = 64 * 1024;
 
 impl<'arena> ModifiedFile<'arena> {
     /// Create new `ModifiedFile` with lines from given `bytes`.
@@ -95,15 +96,20 @@ impl<'arena> ModifiedFile<'arena> {
 
     /// Write this file into given `writer`.
     pub fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
+        self.write_to_with_capacity(writer, DEFAULT_WRITE_BUFFER_SIZE)
+    }
+
+    /// Write this file using a buffer of `capacity` bytes.
+    pub fn write_to_with_capacity<W: Write>(&self, writer: &mut W, capacity: usize) -> Result<(), io::Error> {
         // Note: Even self.deleted files can be saved - quilt backup file for a file
         //       that did not exist is an empty file.
 
-        let mut writer = BufWriter::new(writer);
+        let mut writer = BufWriter::with_capacity(capacity, writer);
 
         for line in &self.content {
             writer.write_all(line)?;
         }
 
-        Ok(())
+        writer.flush()
     }
 }

@@ -12,6 +12,7 @@ use getopts::{Matches, Options};
 use std::ffi::OsStr;
 
 use libpatch::analysis::{AnalysisSet, MultiApplyAnalysis};
+use libpatch::modified_file::DEFAULT_WRITE_BUFFER_SIZE;
 
 use crate::apply::{
     ApplyConfig,
@@ -107,6 +108,7 @@ fn save_applied_patches(config: &ApplyConfig, applied_patches: &[SeriesPatch]) -
     for applied_patch in applied_patches {
         writeln!(file_applied_patches, "{}", applied_patch.filename.display())?;
     }
+    file_applied_patches.flush()?;
     Ok(())
 }
 
@@ -207,6 +209,14 @@ fn cmd_push<'a, F: Iterator<Item = &'a String>>(matches: &Matches, mut free_args
 
     let series_patches = &series_patches[first_patch..last_patch];
 
+    let write_buffer_size = env::var("RAPIDQUILT_WRITE_BUFFER_SIZE").ok()
+        .map(|value| value.parse::<usize>())
+        .transpose().context("Parsing RAPIDQUILT_WRITE_BUFFER_SIZE")?
+        .unwrap_or(DEFAULT_WRITE_BUFFER_SIZE);
+    if write_buffer_size == 0 || write_buffer_size > isize::MAX as usize {
+        bail!("Invalid RAPIDQUILT_WRITE_BUFFER_SIZE: {}", write_buffer_size);
+    }
+
     let config = ApplyConfig {
         base_dir,
         series_patches,
@@ -214,6 +224,7 @@ fn cmd_push<'a, F: Iterator<Item = &'a String>>(matches: &Matches, mut free_args
         fuzz,
         do_backups,
         backup_count,
+        write_buffer_size,
         dry_run,
         stats,
         verbosity,

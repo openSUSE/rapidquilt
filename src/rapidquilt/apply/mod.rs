@@ -62,6 +62,7 @@ pub struct ApplyConfig<'a> {
     pub fuzz: usize,
     pub do_backups: ApplyConfigDoBackups,
     pub backup_count: ApplyConfigBackupCount,
+    pub write_buffer_size: usize,
     pub dry_run: bool,
     pub stats: bool,
     pub verbosity: Verbosity,
