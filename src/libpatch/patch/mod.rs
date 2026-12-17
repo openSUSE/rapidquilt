@@ -375,6 +375,12 @@ impl HunkApplyReport {
     }
 }
 
+// Parameters for applying a FilePatch
+struct FilePatchApplyParams {
+    direction: PatchDirection,
+    max_fuzz: usize,
+}
+
 /// The result of applying a `FilePatch`
 #[derive(Debug)]
 pub struct FilePatchApplyReport {
@@ -387,22 +393,21 @@ pub struct FilePatchApplyReport {
 
 impl FilePatchApplyReport {
     /// Create a report for given amount of hunks
-    fn new_with_capacity(direction: PatchDirection, max_fuzz: usize, capacity: usize) -> Self {
+    fn new_with_capacity(params: &FilePatchApplyParams, capacity: usize) -> Self {
         Self {
             hunk_reports: Vec::with_capacity(capacity),
             any_failed: false,
-            direction,
-            max_fuzz,
+            direction: params.direction,
+            max_fuzz: params.max_fuzz,
             previous_permissions: None,
         }
     }
 
     /// Create a report with single hunk that succeeded
-    fn single_hunk_success(line: usize,
+    fn single_hunk_success(params: &FilePatchApplyParams,
+                           line: usize,
                            offset: isize,
-			   fuzz: usize,
-                           direction: PatchDirection,
-                           max_fuzz: usize)
+                           fuzz: usize)
                            -> Self
     {
         Self {
@@ -410,19 +415,20 @@ impl FilePatchApplyReport {
                 line, offset, fuzz,
             }],
             any_failed: false,
-            direction,
-            max_fuzz,
+            direction: params.direction,
+            max_fuzz: params.max_fuzz,
             previous_permissions: None,
         }
     }
 
     /// Create a report with single hunk that failed
-    fn single_hunk_failure(reason: HunkApplyFailureReason, direction: PatchDirection, max_fuzz: usize) -> Self {
+    fn single_hunk_failure(params: &FilePatchApplyParams, reason: HunkApplyFailureReason)
+                           -> Self {
         Self {
             hunk_reports: vec![HunkApplyReport::Failed(reason)],
             any_failed: true,
-            direction,
-            max_fuzz,
+            direction: params.direction,
+            max_fuzz: params.max_fuzz,
             previous_permissions: None,
         }
     }
@@ -588,18 +594,22 @@ impl<'a> FilePatch<'a> {
                  fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
                  -> FilePatchApplyReport
     {
+        let params = FilePatchApplyParams {
+            direction,
+            max_fuzz,
+        };
         let kind = self.directed_kind(direction);
 
         // Call the appropriate specialized function
         let mut report = match kind {
             FilePatchKind::Modify =>
-                self.apply_modify(modified_file, direction, max_fuzz),
+                self.apply_modify(&params, modified_file),
 
             FilePatchKind::Create =>
-                self.apply_create(modified_file, direction, max_fuzz),
+                self.apply_create(&params, modified_file),
 
             FilePatchKind::Delete =>
-                self.apply_delete(modified_file, direction, max_fuzz),
+                self.apply_delete(&params, modified_file),
         };
 
         analyses.before_modifications(modified_file, self, direction, &report, fn_analysis_note);
@@ -630,51 +640,48 @@ impl<'a> FilePatch<'a> {
 
     /// Apply this `FilePatchKind::Create` patch on the file.
     fn apply_create(&self,
-                    modified_file: &mut ModifiedFile<'a>,
-                    direction: PatchDirection,
-                    max_fuzz: usize)
+                    params: &FilePatchApplyParams,
+                    modified_file: &ModifiedFile)
                     -> FilePatchApplyReport
     {
         assert!(self.hunks.len() == 1);
 
         // If we are creating it, it must be empty.
         if !modified_file.content.is_empty() {
-            return FilePatchApplyReport::single_hunk_failure(HunkApplyFailureReason::CreatingFileThatExists, direction, max_fuzz);
+            return FilePatchApplyReport::single_hunk_failure(params, HunkApplyFailureReason::CreatingFileThatExists);
         }
 
-        FilePatchApplyReport::single_hunk_success(0, 0, 0, direction, max_fuzz)
+        FilePatchApplyReport::single_hunk_success(params, 0, 0, 0)
     }
 
     /// Apply this `FilePatchKind::Delete` patch on the file.
     fn apply_delete(&self,
-                    modified_file: &mut ModifiedFile,
-                    direction: PatchDirection,
-                    max_fuzz: usize)
+                    params: &FilePatchApplyParams,
+                    modified_file: &ModifiedFile)
                     -> FilePatchApplyReport
     {
         assert!(self.hunks.len() == 1);
 
-        let expected_content = match direction {
+        let expected_content = match params.direction {
             PatchDirection::Forward => &self.hunks[0].remove.content,
             PatchDirection::Revert => &self.hunks[0].add.content,
         };
 
         // If we are deleting it, it must contain exactly what we want to remove.
         if expected_content != &modified_file.content {
-            return FilePatchApplyReport::single_hunk_failure(HunkApplyFailureReason::DeletingFileThatDoesNotMatch, direction, max_fuzz);
+            return FilePatchApplyReport::single_hunk_failure(params, HunkApplyFailureReason::DeletingFileThatDoesNotMatch);
         }
 
-        FilePatchApplyReport::single_hunk_success(0, 0, 0, direction, max_fuzz)
+        FilePatchApplyReport::single_hunk_success(params, 0, 0, 0)
     }
 
     /// Apply this `FilePatchKind::Modify` patch on the file.
     fn apply_modify(&self,
-                    modified_file: &mut ModifiedFile<'a>,
-                    direction: PatchDirection,
-                    max_fuzz: usize)
+                    params: &FilePatchApplyParams,
+                    modified_file: &ModifiedFile)
                     -> FilePatchApplyReport
     {
-        let mut report = FilePatchApplyReport::new_with_capacity(direction, max_fuzz, self.hunks.len());
+        let mut report = FilePatchApplyReport::new_with_capacity(params, self.hunks.len());
 
         let mut last_hunk_offset = 0isize;
 
@@ -690,9 +697,9 @@ impl<'a> FilePatch<'a> {
             let mut hunk_report: Option<HunkApplyReport> = None;
 
             // Consider fuzz 0 up to given maximum fuzz, but no more than what is useable for this hunk
-            for current_fuzz in 0..=min(max_fuzz, hunk.max_useable_fuzz()) {
+            for current_fuzz in 0..=min(params.max_fuzz, hunk.max_useable_fuzz()) {
                 // Attempt to apply the hunk at the right fuzz level...
-                let hunk_view = &hunk.view(direction, current_fuzz);
+                let hunk_view = &hunk.view(params.direction, current_fuzz);
 
 		let remove_content = hunk_view.remove_content();
 		let (target_line, movable) = match hunk_view.position() {
