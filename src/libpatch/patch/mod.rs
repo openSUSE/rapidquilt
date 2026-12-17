@@ -421,6 +421,14 @@ impl ContentApplyReport {
         }
     }
 
+    /// Create a GIT binary failure report
+    fn git_binary_failure(reason: HunkApplyFailureReason) -> Self
+    {
+        Self::GitBinary {
+            report: HunkApplyReport::Failed(reason),
+        }
+    }
+
     /// Get the reports for the individual hunks.
     pub fn hunk_reports(&self) -> &[HunkApplyReport] {
         match self {
