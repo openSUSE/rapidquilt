@@ -376,9 +376,11 @@ impl HunkApplyReport {
 }
 
 // Parameters for applying a FilePatch
-struct FilePatchApplyParams {
+struct FilePatchApplyParams<'patch> {
     direction: PatchDirection,
     max_fuzz: usize,
+    analyses: &'patch AnalysisSet,
+    fn_analysis_note: &'patch dyn Fn(&dyn Note, &FilePatch),
 }
 
 /// The result of applying a `FilePatch`
@@ -565,6 +567,43 @@ impl<'a> FilePatch<'a> {
         }
     }
 
+    fn pre_commit(&self,
+                  params: &FilePatchApplyParams,
+                  report: &mut FilePatchApplyReport,
+                  modified_file: &mut ModifiedFile) {
+        params.analyses.before_modifications(
+            modified_file,
+            self,
+            params.direction,
+            report,
+            params.fn_analysis_note);
+
+        // Determine the new file mode and record the previous one
+        let change_permissions_to = match params.direction {
+            PatchDirection::Forward => &self.new_permissions,
+            PatchDirection::Revert => &self.old_permissions,
+        };
+        report.previous_permissions = match change_permissions_to {
+            Some(permissions) =>
+                modified_file.permissions.replace(permissions.clone()),
+
+            None =>
+                modified_file.permissions.clone(),
+        };
+    }
+
+    fn post_commit(&self,
+                   params: &FilePatchApplyParams,
+                   report: &FilePatchApplyReport,
+                   modified_file: &ModifiedFile) {
+        params.analyses.after_modifications(
+            modified_file,
+            self,
+            params.direction,
+            report,
+            params.fn_analysis_note);
+    }
+
     // Commit the deletion flag of a modified_file.
     fn commit_deleted(&self,
                       modified_file: &mut ModifiedFile,
@@ -597,6 +636,8 @@ impl<'a> FilePatch<'a> {
         let params = FilePatchApplyParams {
             direction,
             max_fuzz,
+            analyses,
+            fn_analysis_note,
         };
         let kind = self.directed_kind(direction);
 
@@ -612,20 +653,7 @@ impl<'a> FilePatch<'a> {
                 self.apply_delete(&params, modified_file),
         };
 
-        analyses.before_modifications(modified_file, self, direction, &report, fn_analysis_note);
-
-        // Determine the new file mode and record the previous one
-        let change_permissions_to = match direction {
-            PatchDirection::Forward => &self.new_permissions,
-            PatchDirection::Revert => &self.old_permissions,
-        };
-        report.previous_permissions = match change_permissions_to {
-            Some(permissions) =>
-                modified_file.permissions.replace(permissions.clone()),
-
-            None =>
-                modified_file.permissions.clone(),
-        };
+        self.pre_commit(&params, &mut report, modified_file);
 
         // Commit all changes to the file in reverse order to preserve line numbers.
         for (hunk, hunk_report) in self.hunks.iter().zip(report.hunk_reports().iter()).rev() {
@@ -633,7 +661,7 @@ impl<'a> FilePatch<'a> {
         }
         self.commit_deleted(modified_file, direction);
 
-        analyses.after_modifications(modified_file, self, direction, &report, fn_analysis_note);
+        self.post_commit(&params, &report, modified_file);
 
         report
     }
