@@ -262,6 +262,9 @@ pub enum HunkApplyReport {
         fuzz: usize,
     },
 
+    /// A GIT binary patch was applied
+    AppliedGitBinary,
+
     /// It failed to apply.
     Failed(HunkApplyFailureReason),
 }
@@ -919,7 +922,7 @@ impl<'a> FilePatch<'a> {
                 let ContentApplyReport::GitBinary{ report, .. } = &apply_report.content else {
                     panic!("FilePatchApplyReport does not match FilePatch");
                 };
-                if let HunkApplyReport::Applied{ .. } = report {
+                if let HunkApplyReport::AppliedGitBinary = report {
                     todo!("rollback GIT binary patches");
                 }
             }
