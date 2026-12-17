@@ -133,7 +133,7 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
                         }
                     }
 
-                    HunkApplyReport::AppliedGitBinary => {
+                    HunkApplyReport::AppliedGitBinary{ .. } => {
                         write!(writer, "{} (GIT binary)", "OK".bright_green().bold())?;
                     }
 

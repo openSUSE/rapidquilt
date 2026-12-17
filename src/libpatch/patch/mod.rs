@@ -254,7 +254,7 @@ pub enum HunkApplyFailureReason {
 
 /// The result of applying a `Hunk`.
 #[derive(Debug)]
-pub enum HunkApplyReport {
+pub enum HunkApplyReport<'arena> {
     /// It was applied on given line, with given offset.
     Applied {
         /// Line on which the hunk was applied (in the original file).
@@ -270,7 +270,9 @@ pub enum HunkApplyReport {
     },
 
     /// A GIT binary patch was applied
-    AppliedGitBinary,
+    AppliedGitBinary {
+        previous_content: ContentVec<'arena>,
+    },
 
     /// It failed to apply.
     Failed(HunkApplyFailureReason),
@@ -289,13 +291,13 @@ pub enum HunkApplyReport {
 /// `movable`: can the hunk be applied elsewhere (i.e. with a non-zero offset)?
 ///
 /// `min_modify_line`: first line that can be modified by a new hunk, i.e. first that is not modified by a previous hunk.
-fn try_apply_hunk(
+fn try_apply_hunk<'arena>(
     hunk_view: &TextHunkView,
-    modified_file: &ModifiedFile,
+    modified_file: &ModifiedFile<'arena>,
     target_line: usize,
     movable: bool,
     min_modify_line: usize)
-    -> HunkApplyReport
+    -> HunkApplyReport<'arena>
 {
     // If the file doesn't exist, fail immediatelly
     if modified_file.deleted {
@@ -355,7 +357,7 @@ fn try_apply_hunk(
     }
 }
 
-impl HunkApplyReport {
+impl HunkApplyReport<'_> {
     // Apply a hunk to a modified_file according to the report
     // (i.e. commit the changes). Return the new line number
     // difference between the original file and the patched file.
@@ -395,17 +397,17 @@ struct FilePatchApplyParams<'patch> {
 
 /// The result of patching file content
 #[derive(Debug)]
-pub enum ContentApplyReport {
+pub enum ContentApplyReport<'arena> {
     Text {
         any_failed: bool,
-        hunk_reports: Vec<HunkApplyReport>,
+        hunk_reports: Vec<HunkApplyReport<'arena>>,
     },
     GitBinary {
-        report: HunkApplyReport,
+        report: HunkApplyReport<'arena>,
     }
 }
 
-impl ContentApplyReport {
+impl ContentApplyReport<'_> {
     /// Create a report with single hunk that succeeded
     fn single_hunk_success(line: usize,
                            offset: isize,
@@ -437,7 +439,7 @@ impl ContentApplyReport {
     }
 
     /// Get the reports for the individual hunks.
-    pub fn hunk_reports(&self) -> &[HunkApplyReport] {
+    pub fn hunk_reports(&self) -> &[HunkApplyReport<'_>] {
         match self {
             Self::Text{ hunk_reports, .. } => hunk_reports,
             Self::GitBinary{ report } => std::array::from_ref(report),
@@ -460,14 +462,14 @@ impl ContentApplyReport {
 
 /// The result of applying a `FilePatch`
 #[derive(Debug)]
-pub struct FilePatchApplyReport {
-    content: ContentApplyReport,
+pub struct FilePatchApplyReport<'arena> {
+    content: ContentApplyReport<'arena>,
     direction: PatchDirection,
     max_fuzz: usize,
     previous_permissions: Option<fs::Permissions>,
 }
 
-impl FilePatchApplyReport {
+impl FilePatchApplyReport<'_> {
     /// Did the applying went ok? All hunks succeeded?
     pub fn ok(&self) -> bool {
         self.content.ok()
@@ -479,7 +481,7 @@ impl FilePatchApplyReport {
     }
 
     /// Get the reports for the individual hunks.
-    pub fn hunk_reports(&self) -> &[HunkApplyReport] {
+    pub fn hunk_reports(&self) -> &[HunkApplyReport<'_>] {
         self.content.hunk_reports()
     }
 
@@ -710,7 +712,7 @@ impl<'a> FilePatch<'a> {
                  max_fuzz: usize,
                  analyses: &AnalysisSet,
                  fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
-                 -> FilePatchApplyReport
+                 -> FilePatchApplyReport<'a>
     {
         let params = FilePatchApplyParams {
             direction,
@@ -734,7 +736,7 @@ impl<'a> FilePatch<'a> {
                   params: &FilePatchApplyParams,
                   modified_file: &mut ModifiedFile<'a>,
                   hunks: &HunksVec<'a>)
-                  -> FilePatchApplyReport
+                  -> FilePatchApplyReport<'a>
     {
         let kind = self.directed_kind(params.direction);
 
@@ -776,7 +778,7 @@ impl<'a> FilePatch<'a> {
                     _params: &FilePatchApplyParams,
                     modified_file: &ModifiedFile,
                     hunks: &[TextHunk])
-                    -> ContentApplyReport
+                    -> ContentApplyReport<'a>
     {
         assert!(hunks.len() == 1);
 
@@ -793,7 +795,7 @@ impl<'a> FilePatch<'a> {
                     params: &FilePatchApplyParams,
                     modified_file: &ModifiedFile,
                     hunks: &[TextHunk])
-                    -> ContentApplyReport
+                    -> ContentApplyReport<'a>
     {
         assert!(hunks.len() == 1);
 
@@ -813,9 +815,9 @@ impl<'a> FilePatch<'a> {
     /// Apply this `FilePatchKind::Modify` patch on the file.
     fn apply_modify(&self,
                     params: &FilePatchApplyParams,
-                    modified_file: &ModifiedFile,
+                    modified_file: &ModifiedFile<'a>,
                     hunks: &[TextHunk])
-                    -> ContentApplyReport
+                    -> ContentApplyReport<'a>
     {
         let mut hunk_reports = Vec::with_capacity(hunks.len());
         let mut any_failed = false;
@@ -883,10 +885,10 @@ impl<'a> FilePatch<'a> {
 
     fn apply_git_binary(&self,
                         params: &FilePatchApplyParams,
-                        modified_file: &mut ModifiedFile,
+                        modified_file: &mut ModifiedFile<'a>,
                         forward: &GitBinaryHunk,
                         reverse: &Option<GitBinaryHunk>)
-                        -> FilePatchApplyReport
+                        -> FilePatchApplyReport<'a>
     {
         let content = self.prepare_git_binary(params, modified_file, forward, reverse);
         let mut report = FilePatchApplyReport {
@@ -910,7 +912,7 @@ impl<'a> FilePatch<'a> {
                           modified_file: &mut ModifiedFile,
                           forward: &GitBinaryHunk,
                           reverse: &Option<GitBinaryHunk>)
-                          -> ContentApplyReport
+                          -> ContentApplyReport<'a>
     {
         fn check_hash<T>(blob: &T, expect: &[u8]) -> bool
         where T: GitBlobHash + ?Sized
@@ -960,7 +962,7 @@ impl<'a> FilePatch<'a> {
     pub fn rollback(&self,
                     modified_file: &mut ModifiedFile<'a>,
                     direction: PatchDirection,
-                    apply_report: &FilePatchApplyReport)
+                    apply_report: &FilePatchApplyReport<'a>)
     {
 	let direction = direction.opposite();
 
@@ -981,7 +983,7 @@ impl<'a> FilePatch<'a> {
                 let ContentApplyReport::GitBinary{ report, .. } = &apply_report.content else {
                     panic!("FilePatchApplyReport does not match FilePatch");
                 };
-                if let HunkApplyReport::AppliedGitBinary = report {
+                if let HunkApplyReport::AppliedGitBinary{ previous_content } = report {
                     todo!("rollback GIT binary patches");
                 }
             }

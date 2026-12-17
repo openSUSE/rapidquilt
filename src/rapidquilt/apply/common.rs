@@ -382,7 +382,7 @@ pub struct PatchStatus<'arena, 'config> {
     pub final_filename: Cow<'arena, Path>,
 
     /// Report from `FilePatch::apply`
-    pub report: FilePatchApplyReport,
+    pub report: FilePatchApplyReport<'arena>,
 
     /// The filename of the patch file, e.g. "blabla.patch"
     pub patch_filename: &'config Path,
