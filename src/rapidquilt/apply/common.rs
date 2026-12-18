@@ -18,7 +18,7 @@ use seahash::SeaHasher;
 use libpatch::analysis::{AnalysisSet, Note};
 use libpatch::modified_file::ModifiedFile;
 use libpatch::patch::{FilePatchApplyReport, PatchDirection, FilePatch, Patch};
-use libpatch::patch::unified::writer::UnifiedPatchRejWriter;
+use libpatch::patch::unified::writer::PatchRejWriter;
 
 use crate::apply::*;
 use crate::arena::Arena;

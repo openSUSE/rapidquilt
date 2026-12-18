@@ -151,19 +151,6 @@ impl<'a, 'hunk> TextHunkView<'a, 'hunk> {
         }
     }
 
-    pub fn with_no_suffix(hunk: &'hunk TextHunk<'a>, direction: PatchDirection, fuzz: usize) -> Self {
-	let remaining_context = max(hunk.prefix_context, hunk.suffix_context).saturating_sub(fuzz);
-	let prefix_fuzz = hunk.prefix_context.saturating_sub(remaining_context);
-
-	Self {
-	    hunk,
-	    fuzz,
-	    prefix_fuzz,
-	    suffix_fuzz: hunk.suffix_context,
-	    direction,
-	}
-    }
-
     fn remove_part(&self) -> &HunkPart<'a> {
         match self.direction {
             PatchDirection::Forward => &self.hunk.remove,
@@ -220,6 +207,16 @@ pub enum FilePatchKind {
     Modify,
     Create,
     Delete,
+}
+
+impl FilePatchKind {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Create => Self::Delete,
+            Self::Delete => Self::Create,
+            _ => self,
+        }
+    }
 }
 
 /// Is the patch being applied forward = normally, or reverted.
@@ -553,6 +550,35 @@ impl<'a> FilePatch<'a> {
         self.hunks.iter().map(TextHunk::max_useable_fuzz).max().unwrap_or(0)
     }
 
+    // Return the kind of patch, taking direction into account
+    pub fn directed_kind(&self, direction: PatchDirection) -> FilePatchKind {
+        if direction == PatchDirection::Revert {
+            self.kind.opposite()
+        } else {
+            self.kind
+        }
+    }
+
+    // Commit the deletion flag of a modified_file.
+    fn commit_deleted(&self,
+                      modified_file: &mut ModifiedFile,
+                      direction: PatchDirection)
+    {
+        let kind = self.directed_kind(direction);
+
+        if kind == FilePatchKind::Create {
+            modified_file.deleted = false;
+        } else if kind == FilePatchKind::Delete {
+            let target_filename = match direction {
+                PatchDirection::Forward => &self.new_filename,
+                PatchDirection::Revert => &self.old_filename,
+            };
+            if target_filename.is_none() {
+                modified_file.deleted = true;
+            }
+        }
+    }
+
     /// Apply (or revert - based on `direction`) this patch to the `modified_file` using the given `max_fuzz`.
     pub fn apply(&self,
                  modified_file: &mut ModifiedFile<'a>,
@@ -562,19 +588,21 @@ impl<'a> FilePatch<'a> {
                  fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
                  -> FilePatchApplyReport
     {
-        // Call the appropriate specialized function
-        let mut report = match (self.kind, direction) {
-            (FilePatchKind::Modify, _) =>
-                self.apply_modify(modified_file, direction, max_fuzz, analyses, fn_analysis_note),
+        let kind = self.directed_kind(direction);
 
-            (FilePatchKind::Create, PatchDirection::Forward) |
-            (FilePatchKind::Delete, PatchDirection::Revert) =>
+        // Call the appropriate specialized function
+        let mut report = match kind {
+            FilePatchKind::Modify =>
+                self.apply_modify(modified_file, direction, max_fuzz),
+
+            FilePatchKind::Create =>
                 self.apply_create(modified_file, direction, max_fuzz),
 
-            (FilePatchKind::Delete, PatchDirection::Forward) |
-            (FilePatchKind::Create, PatchDirection::Revert) =>
+            FilePatchKind::Delete =>
                 self.apply_delete(modified_file, direction, max_fuzz),
         };
+
+        analyses.before_modifications(modified_file, self, direction, &report, fn_analysis_note);
 
         // Determine the new file mode and record the previous one
         let change_permissions_to = match direction {
@@ -588,6 +616,14 @@ impl<'a> FilePatch<'a> {
             None =>
                 modified_file.permissions.clone(),
         };
+
+        // Commit all changes to the file in reverse order to preserve line numbers.
+        for (hunk, hunk_report) in self.hunks.iter().zip(report.hunk_reports().iter()).rev() {
+            hunk_report.commit(modified_file, hunk, direction);
+        }
+        self.commit_deleted(modified_file, direction);
+
+        analyses.after_modifications(modified_file, self, direction, &report, fn_analysis_note);
 
         report
     }
@@ -605,15 +641,6 @@ impl<'a> FilePatch<'a> {
         if !modified_file.content.is_empty() {
             return FilePatchApplyReport::single_hunk_failure(HunkApplyFailureReason::CreatingFileThatExists, direction, max_fuzz);
         }
-
-        let new_content = match direction {
-            PatchDirection::Forward => &self.hunks[0].add.content,
-            PatchDirection::Revert => &self.hunks[0].remove.content,
-        };
-
-        // Just copy in it the content of our single hunk and we are done.
-        modified_file.content = new_content.clone();
-        modified_file.deleted = false;
 
         FilePatchApplyReport::single_hunk_success(0, 0, 0, direction, max_fuzz)
     }
@@ -637,16 +664,6 @@ impl<'a> FilePatch<'a> {
             return FilePatchApplyReport::single_hunk_failure(HunkApplyFailureReason::DeletingFileThatDoesNotMatch, direction, max_fuzz);
         }
 
-        // Just delete everything and we are done
-        modified_file.content.clear();
-        let target_filename = match direction {
-            PatchDirection::Forward => &self.new_filename,
-            PatchDirection::Revert => &self.old_filename,
-        };
-        if target_filename.is_none() {
-            modified_file.deleted = true;
-        }
-
         FilePatchApplyReport::single_hunk_success(0, 0, 0, direction, max_fuzz)
     }
 
@@ -654,9 +671,7 @@ impl<'a> FilePatch<'a> {
     fn apply_modify(&self,
                     modified_file: &mut ModifiedFile<'a>,
                     direction: PatchDirection,
-                    max_fuzz: usize,
-                    analyses: &AnalysisSet,
-                    fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
+                    max_fuzz: usize)
                     -> FilePatchApplyReport
     {
         let mut report = FilePatchApplyReport::new_with_capacity(direction, max_fuzz, self.hunks.len());
@@ -711,15 +726,6 @@ impl<'a> FilePatch<'a> {
             report.push_hunk_report(hunk_report.expect("No fuzz has been considered!"));
         }
 
-        analyses.before_modifications(modified_file, self, direction, &report, fn_analysis_note);
-
-        // Now commit all changes to the file in reverse order to preserve line numbers.
-        for (hunk, hunk_report) in self.hunks.iter().zip(report.hunk_reports.iter()).rev() {
-            hunk_report.commit(modified_file, hunk, direction);
-        }
-
-        analyses.after_modifications(modified_file, self, direction, &report, fn_analysis_note);
-
         report
     }
 
@@ -734,97 +740,14 @@ impl<'a> FilePatch<'a> {
 
 	let direction = direction.opposite();
 
-        // Call the appropriate specialized function
-        let ok = match (self.kind, direction) {
-            (FilePatchKind::Modify, _) =>
-                self.rollback_modify(modified_file, direction, apply_report),
-
-            (FilePatchKind::Create, PatchDirection::Forward) |
-            (FilePatchKind::Delete, PatchDirection::Revert) =>
-                self.rollback_delete(modified_file, direction, apply_report),
-
-            (FilePatchKind::Delete, PatchDirection::Forward) |
-            (FilePatchKind::Create, PatchDirection::Revert) =>
-                self.rollback_create(modified_file, direction, apply_report),
-        };
-
-        // Rollback must apply cleanly. If not, we have a bug somewhere.
-        if !ok {
-	    use crate::patch::unified::writer::UnifiedPatchWriter;
-	    let mut content = Vec::<u8>::new();
-	    let _ = modified_file.write_to(&mut content);
-	    let mut patch = Vec::<u8>::new();
-	    let _ = self.write_to(&mut patch);
-            panic!(r#"
-File {:?}
-{}
-{}
-Rapidquilt attempted to rollback a patch and that failed. This is a bug.
-Apply report:
-{:?}"#,
-		   self.new_filename(),
-		   String::from_utf8_lossy(&content),
-		   String::from_utf8_lossy(&patch),
-		   apply_report);
+        // Commit all changes in the opposite direction
+        for (hunk, hunk_report) in self.hunks.iter().zip(apply_report.hunk_reports().iter()) {
+            hunk_report.commit(modified_file, hunk, direction);
         }
+        self.commit_deleted(modified_file, direction);
 
         // Restore the original file mode
         modified_file.permissions = apply_report.previous_permissions.clone();
-    }
-
-    /// Roll back this `FilePatchKind::Delete` patch on the file.
-    fn rollback_delete(&self,
-                    modified_file: &mut ModifiedFile<'a>,
-                    direction: PatchDirection,
-                    apply_report: &FilePatchApplyReport)
-                    -> bool
-    {
-	apply_report.failed() ||
-	    self.apply_create(modified_file, direction, 0).ok()
-    }
-
-    /// Roll back this `FilePatchKind::Create` patch on the file.
-    fn rollback_create(&self,
-                    modified_file: &mut ModifiedFile,
-                    direction: PatchDirection,
-                    apply_report: &FilePatchApplyReport)
-                    -> bool
-    {
-	apply_report.failed() ||
-	    self.apply_delete(modified_file, direction, 0).ok()
-    }
-
-    /// Roll back this `FilePatchKind::Modify` patch on the file.
-    fn rollback_modify(&self,
-                    modified_file: &mut ModifiedFile<'a>,
-                    direction: PatchDirection,
-                    apply_report: &FilePatchApplyReport)
-                    -> bool
-    {
-	let mut ok = true;
-
-        for (hunk, apply_hunk_report) in self.hunks.iter().zip(apply_report.hunk_reports.iter()) {
-            let (fuzz, rollback_line) =
-		match apply_hunk_report {
-                    // If the hunk applied, pick the specific fuzz level
-                    &HunkApplyReport::Applied { fuzz, line, .. } => (fuzz, line),
-
-                    // If the hunk failed to apply, skip it now.
-                    &HunkApplyReport::Failed(..) => continue,
-		};
-
-            // Attempt to apply the hunk ignoring trailing context...
-            let hunk_view = TextHunkView::with_no_suffix(hunk, direction, fuzz);
-
-            let hunk_report = try_apply_hunk(&hunk_view, modified_file,
-					     rollback_line + hunk_view.prefix_fuzz, false, 0);
-	    match hunk_report {
-		HunkApplyReport::Failed(..) => ok = false,
-		_ => hunk_report.commit(modified_file, hunk, direction),
-	    }
-        }
-
-        ok
     }
 }
 

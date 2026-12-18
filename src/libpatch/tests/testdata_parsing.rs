@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 
 use crate::patch::Patch;
 use crate::patch::unified::parser::{parse_patch, ParseError};
-use crate::patch::unified::writer::UnifiedPatchWriter;
+use crate::patch::unified::writer::PatchWriter;
 
 
 #[cfg(test)]

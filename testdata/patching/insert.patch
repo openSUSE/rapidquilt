@@ -1,0 +1,21 @@
+Insert some lines, then modify something further down.
+This verifies that rollback does not mess up line numbers.
+--- file.in
++++ insert.out
+@@ -1,6 +1,7 @@
+ aaa
+ bbb
+ ccc
++<--- inserted
+ ddd
+ eee
+ fff
+@@ -12,7 +13,7 @@
+ lll
+ mmm
+ nnn
+-ooo
++ooo modified
+ ppp
+ qqq
+ rrr
