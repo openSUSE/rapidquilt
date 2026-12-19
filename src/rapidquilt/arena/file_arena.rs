@@ -6,7 +6,6 @@ use std::io;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
-use std::mem::transmute;
 
 use super::{Arena, Stats};
 
@@ -31,16 +30,14 @@ impl FileArena<'_> {
 impl<'a> Arena for FileArena<'a> {
     /// Load the file and return byte slice of its complete content. The slice
     /// is valid as long as this object is alive. (Same lifetimes.)
-    fn load_file(&self, path: &Path) -> Result<&[u8], io::Error> {
+    fn load_file(&self, path: &Path) -> Result<&'a [u8], io::Error> {
         let data = fs::read(path)?.into_boxed_slice();
 
-        let slice = unsafe {
-            // We guarantee to the compiler that we will hold the content of the
-            // Box for as long as we are alive. We will place the Box into the
-            // `files` Vec and we never delete items from there. Reallocating the
-            // `files` backing storage doesn't affect the content of the Boxes.
-            transmute::<&[u8], &'a [u8]>(&data)
-        };
+        // SAFETY: We guarantee to the compiler that we will hold the content
+        // of the Box for as long as we are alive. We will place the Box into
+        // the `files` Vec and we never delete items from there. Reallocating
+        // the `files` backing storage doesn't affect the content of the Boxes.
+        let slice = unsafe { &*(&*data as *const [u8]) };
 
         self.files.lock().unwrap().push(data); // NOTE(unwrap): If the lock is poisoned, some other thread panicked. We may as well.
 
@@ -49,13 +46,11 @@ impl<'a> Arena for FileArena<'a> {
 
     /// Read a symbolic link and return byte slice of its value. The slice is
     /// valid as long as this object is alive. (Same lifetimes.)
-    fn load_symlink(&self, path: &Path) -> Result<&[u8], io::Error> {
+    fn load_symlink(&self, path: &Path) -> Result<&'a [u8], io::Error> {
         let data = path.read_link()?.into_os_string().into_encoded_bytes().into_boxed_slice();
 
-        let slice = unsafe {
-            // Same explanation as in load_file().
-            transmute::<&[u8], &'a [u8]>(&data)
-        };
+        // SAFETY: Same explanation as in load_file().
+        let slice = unsafe { &*(&*data as *const [u8]) };
 
         self.files.lock().unwrap().push(data); // NOTE(unwrap): If the lock is poisoned, some other thread panicked. We may as well.
 

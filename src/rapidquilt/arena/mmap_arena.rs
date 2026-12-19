@@ -8,7 +8,6 @@ use std::ptr;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::sync::Mutex;
-use std::mem::transmute;
 
 use super::{Arena, Stats};
 
@@ -52,7 +51,7 @@ impl MmapArena<'_> {
 impl<'a> Arena for MmapArena<'a> {
     /// Load the file and return byte slice of its complete content. The slice
     /// is valid as long as this object is alive. (Same lifetimes.)
-    fn load_file(&self, path: &Path) -> Result<&[u8], io::Error> {
+    fn load_file(&self, path: &Path) -> Result<&'a [u8], io::Error> {
         let file = File::open(path)?;
         let size = file.metadata()?.len() as usize;
         let fd = file.as_raw_fd();
@@ -89,16 +88,16 @@ impl<'a> Arena for MmapArena<'a> {
 
     /// Read a symbolic link and return byte slice of its value. The slice is
     /// valid as long as this object is alive. (Same lifetimes.)
-    fn load_symlink(&self, path: &Path) -> Result<&[u8], io::Error> {
+    fn load_symlink(&self, path: &Path) -> Result<&'a [u8], io::Error> {
         let data = path.read_link()?.into_os_string().into_encoded_bytes().into_boxed_slice();
 
+        // SAFETY: We guarantee to the compiler that we will hold the content
+        // of the Box for as long as we are alive. We will place the Box into
+        // the `contents` Vec and we never delete items from there.
+        // Reallocating the `contents` backing storage doesn't affect the
+        // content of the Boxes.
         let slice = unsafe {
-            // We guarantee to the compiler that we will hold the content of the
-            // Box for as long as we are alive. We will place the Box into the
-            // `contents` Vec and we never delete items from there. Reallocating
-            // the `contents` backing storage doesn't affect the content of the
-            // Boxes.
-            transmute::<&[u8], &'a [u8]>(&data)
+            &*(&*data as *const [u8])
         };
 
         self.contents.lock().unwrap().push(Content::Boxed(data)); // NOTE(unwrap): If the lock is poisoned, some other thread panicked. We may as well.
