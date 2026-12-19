@@ -1,6 +1,5 @@
 // Licensed under the MIT license. See LICENSE.md
 
-use std::marker::PhantomData;
 use std::vec::Vec;
 use std::io;
 use std::fs::File;
@@ -30,28 +29,26 @@ enum Content {
 /// This implementation uses mmap, which means that if an external process
 /// changes the file, the content of the memory may change or cause crash if
 /// the file truncated.
-pub struct MmapArena<'a> {
+pub struct MmapArena {
     contents: Mutex<Vec<Content>>,
-    _phantom: PhantomData<&'a [u8]>,
 }
 
 // We have `*mut libc::c_void` in there, but we don't use it to mutate anything
 // concurently. So no worries...
-unsafe impl Sync for MmapArena<'_> {}
+unsafe impl Sync for MmapArena {}
 
-impl MmapArena<'_> {
+impl MmapArena {
     pub fn new() -> Self {
         Self {
             contents: Mutex::new(Vec::new()),
-            _phantom: PhantomData,
         }
     }
 }
 
-impl<'a> Arena for MmapArena<'a> {
+impl Arena for MmapArena {
     /// Load the file and return byte slice of its complete content. The slice
     /// is valid as long as this object is alive. (Same lifetimes.)
-    fn load_file(&self, path: &Path) -> Result<&'a [u8], io::Error> {
+    fn load_file<'a>(&'a self, path: &Path) -> Result<&'a [u8], io::Error> {
         let file = File::open(path)?;
         let size = file.metadata()?.len() as usize;
         let fd = file.as_raw_fd();
@@ -88,7 +85,7 @@ impl<'a> Arena for MmapArena<'a> {
 
     /// Read a symbolic link and return byte slice of its value. The slice is
     /// valid as long as this object is alive. (Same lifetimes.)
-    fn load_symlink(&self, path: &Path) -> Result<&'a [u8], io::Error> {
+    fn load_symlink<'a>(&'a self, path: &Path) -> Result<&'a [u8], io::Error> {
         let data = path.read_link()?.into_os_string().into_encoded_bytes().into_boxed_slice();
 
         // SAFETY: We guarantee to the compiler that we will hold the content
@@ -119,7 +116,7 @@ impl<'a> Arena for MmapArena<'a> {
     }
 }
 
-impl Drop for MmapArena<'_> {
+impl Drop for MmapArena {
     fn drop(&mut self) {
         if let Ok(contents) = self.contents.lock() {
             for mapping in contents.iter().filter_map(|item| match item {

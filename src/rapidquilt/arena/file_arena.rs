@@ -1,6 +1,5 @@
 // Licensed under the MIT license. See LICENSE.md
 
-use std::marker::PhantomData;
 use std::vec::Vec;
 use std::io;
 use std::fs;
@@ -13,24 +12,22 @@ use super::{Arena, Stats};
 /// Utility that reads files and keeps them loaded in immovable place in memory
 /// for its lifetime. So the returned byte slices can be used as long as the
 /// object of this struct is alive.
-pub struct FileArena<'a> {
+pub struct FileArena {
     files: Mutex<Vec<Box<[u8]>>>,
-    _phantom: PhantomData<&'a [u8]>,
 }
 
-impl FileArena<'_> {
+impl FileArena {
     pub fn new() -> Self {
         Self {
             files: Mutex::new(Vec::new()),
-            _phantom: PhantomData,
         }
     }
 }
 
-impl<'a> Arena for FileArena<'a> {
+impl Arena for FileArena {
     /// Load the file and return byte slice of its complete content. The slice
     /// is valid as long as this object is alive. (Same lifetimes.)
-    fn load_file(&self, path: &Path) -> Result<&'a [u8], io::Error> {
+    fn load_file<'a>(&'a self, path: &Path) -> Result<&'a [u8], io::Error> {
         let data = fs::read(path)?.into_boxed_slice();
 
         // SAFETY: We guarantee to the compiler that we will hold the content
@@ -46,7 +43,7 @@ impl<'a> Arena for FileArena<'a> {
 
     /// Read a symbolic link and return byte slice of its value. The slice is
     /// valid as long as this object is alive. (Same lifetimes.)
-    fn load_symlink(&self, path: &Path) -> Result<&'a [u8], io::Error> {
+    fn load_symlink<'a>(&'a self, path: &Path) -> Result<&'a [u8], io::Error> {
         let data = path.read_link()?.into_os_string().into_encoded_bytes().into_boxed_slice();
 
         // SAFETY: Same explanation as in load_file().
