@@ -13,6 +13,7 @@ use std::ffi::OsStr;
 
 use libpatch::analysis::{AnalysisSet, MultiApplyAnalysis};
 use libpatch::modified_file::DEFAULT_WRITE_BUFFER_SIZE;
+use libpatch::ByteArena;
 
 use crate::apply::{
     ApplyConfig,
@@ -155,6 +156,7 @@ fn cmd_push<'a, F: Iterator<Item = &'a String>>(matches: &Matches, mut free_args
     let stats = matches.opt_present("stats");
 
     let arena = build_arena(matches.opt_present("mmap"));
+    let byte_arena = ByteArena::new();
 
     let mut goal = if matches.opt_present("a") {
         PushGoal::All
@@ -247,12 +249,12 @@ fn cmd_push<'a, F: Iterator<Item = &'a String>>(matches: &Matches, mut free_args
         .unwrap_or_else(rayon::current_num_threads);
 
     let apply_result = if num_threads <= 1 {
-        apply_patches(&config, &*arena, &analyses)?
+        apply_patches(&config, &*arena, &byte_arena, &analyses)?
     } else {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(num_threads)
             .build()?;
-        pool.install(|| apply_patches_parallel(&config, &*arena, &analyses))?
+        pool.install(|| apply_patches_parallel(&config, &*arena, &byte_arena, &analyses))?
     };
 
     if !config.dry_run {

@@ -18,8 +18,9 @@ use crate::arena::Arena;
 use libpatch::analysis::{AnalysisSet, Note};
 use libpatch::patch::FilePatch;
 use libpatch::patch::unified::parser::parse_patch;
+use libpatch::ByteArena;
 
-pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, analyses: &AnalysisSet)
+pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, byte_arena: &ByteArena, analyses: &AnalysisSet)
     -> Result<ApplyResult> {
     let mut state = AppliedState::new(config, config.series_patches.len());
 
@@ -38,7 +39,7 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, analyses: &Analysi
 
         let patch = arena.load_file(&config.patches_path.join(&series_patch.filename))
             .map_err(Error::from)
-            .and_then(|data| parse_patch(data, series_patch.strip)
+            .and_then(|data| parse_patch(data, byte_arena, series_patch.strip)
 		      .map_err(Error::from))
             .with_context(|| ApplyError::PatchLoad { patch_filename: config.series_patches[index].filename.clone() })?;
 

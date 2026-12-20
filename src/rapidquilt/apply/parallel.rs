@@ -72,6 +72,7 @@ use crate::arena::Arena;
 use libpatch::analysis::{AnalysisSet, Note};
 use libpatch::patch::{PatchDirection, FilePatch};
 use libpatch::patch::unified::parser::parse_patch;
+use libpatch::ByteArena;
 
 /// This is tool that distributes filenames among threads. Currently it doesn't
 /// do any overly smart planning, it just distributes them one by one as they
@@ -293,7 +294,7 @@ fn save_files_worker(
 }
 
 /// Apply all patches from the `config` in parallel
-pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, analyses: &AnalysisSet)
+pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, byte_arena: &ByteArena, analyses: &AnalysisSet)
     -> Result<ApplyResult>
 {
     let threads = rayon::current_num_threads();
@@ -313,7 +314,7 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, analyses: &Analysi
             println!("Parsing patch: {:?}", series_patch.filename);
         }
         let raw_patch_data = arena.load_file(&config.patches_path.join(&series_patch.filename))?;
-        let text_patch = parse_patch(raw_patch_data, series_patch.strip)?;
+        let text_patch = parse_patch(raw_patch_data, byte_arena, series_patch.strip)?;
         Ok(text_patch)
     }).collect();
 

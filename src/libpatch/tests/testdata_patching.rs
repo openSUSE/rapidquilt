@@ -8,6 +8,7 @@ use crate::analysis::{AnalysisSet, fn_analysis_note_noop};
 use crate::modified_file::ModifiedFile;
 use crate::patch::PatchDirection;
 use crate::patch::unified::parser::parse_patch;
+use crate::ByteArena;
 
 
 #[cfg(test)]
@@ -25,9 +26,10 @@ fn all_files() -> Result<()> {
         eprintln!("Testing patch {}", path.display());
 
         // Load and parse the patch
+        let arena = ByteArena::new();
         let patch_data = fs::read(&path)?;
         let strip = 0;
-        let patch = parse_patch(&patch_data, strip)?;
+        let patch = parse_patch(&patch_data, &arena, strip)?;
 
         // Parse our special headers
         let mut fuzz = 0;

@@ -11,6 +11,7 @@ use thiserror::Error;
 
 use crate::patch::*;
 use crate::patch::unified::*;
+use crate::util::byte_arena::ByteArena;
 
 
 #[derive(Debug, PartialEq)]
@@ -247,14 +248,16 @@ enum HunkLineType {
 struct InputParser<'a> {
     input: &'a [u8],
     pos: usize,
+    arena: &'a ByteArena,
     warnings: Vec<String>,
 }
 
 impl<'a> InputParser<'a> {
-    pub fn new(input: &'a [u8]) -> Self {
+    pub fn new(input: &'a [u8], arena: &'a ByteArena) -> Self {
         Self {
             input,
             pos: 0,
+            arena,
 	    warnings: vec![],
         }
     }
@@ -1071,8 +1074,8 @@ impl<'a> FilePatchMetadata<'a> {
     }
 }
 
-pub fn parse_patch(bytes: &[u8], strip: usize) -> Result<Patch<'_>, ParseError> {
-    let mut parser = InputParser::new(bytes);
+pub fn parse_patch<'a>(bytes: &'a [u8], arena: &'a ByteArena, strip: usize) -> Result<Patch<'a>, ParseError> {
+    let mut parser = InputParser::new(bytes, arena);
 
     let mut wants_header = true;
     let mut header = &bytes[..0];
@@ -1127,7 +1130,8 @@ macro_rules! assert_parsed {
     };
     ( $parse_func:ident, $input:expr, $result:expr, $remain:expr ) => {
         {
-            let mut parser = InputParser::new($input.as_ref());
+            let arena = ByteArena::new();
+            let mut parser = InputParser::new($input.as_ref(), &arena);
             let result = parser.$parse_func();
             let remain = parser.remain();
             assert_eq!(result.as_ref(), Ok(&$result), "parse result mismatch");
@@ -1147,7 +1151,8 @@ macro_rules! assert_garbage {
 macro_rules! assert_no_match {
     ( $parse_func:ident, $input:expr ) => {
         {
-            let mut parser = InputParser::new($input.as_ref());
+            let arena = ByteArena::new();
+            let mut parser = InputParser::new($input.as_ref(), &arena);
             let ret = parser.$parse_func();
             assert_eq!(ret, Err(ErrorBuilder::NoMatch));
         }
@@ -1158,7 +1163,8 @@ macro_rules! assert_no_match {
 macro_rules! assert_parse_error {
     ( $parse_func:ident, $input:expr, $error:expr ) => {
         {
-            let mut parser = InputParser::new($input.as_ref());
+            let arena = ByteArena::new();
+            let mut parser = InputParser::new($input.as_ref(), &arena);
             let ret = parser.$parse_func();
             match ret {
                 Err(error) => {
@@ -1588,8 +1594,10 @@ fn test_parse_hunk_line() {
 #[cfg(test)]
 #[test]
 fn test_parse_hunk() {
-    fn parse_hunk(input: &[u8]) -> Result<(&[u8], TextHunk<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
+    let arena = ByteArena::new();
+
+    fn parse_hunk<'a>(input: &'a [u8], arena: &'a ByteArena) -> Result<(&'a [u8], TextHunk<'a>), ErrorBuilder<'a>> {
+        let mut parser = InputParser::new(input, arena);
         parser.take_hunk().map(|result| (parser.remain(), result))
     }
 
@@ -1605,7 +1613,7 @@ fn test_parse_hunk() {
  hhh
 "#;
 
-    let h = parse_hunk(hunk_txt).unwrap().1;
+    let h = parse_hunk(hunk_txt, &arena).unwrap().1;
     assert_eq!(h.remove.target_line, 99);
     assert_eq!(h.add.target_line, 109);
 
@@ -1657,8 +1665,10 @@ xxxxx
 #[cfg(test)]
 #[test]
 fn test_parse_hunks() {
-    fn parse_hunks(input: &[u8]) -> Result<(&[u8], HunksVec<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
+    let arena = ByteArena::new();
+
+    fn parse_hunks<'a>(input: &'a [u8], arena: &'a ByteArena) -> Result<(&'a [u8], HunksVec<'a>), ErrorBuilder<'a>> {
+        let mut parser = InputParser::new(input, arena);
         parser.take_hunks().map(|result| (parser.remain(), result))
     }
 
@@ -1676,7 +1686,7 @@ Some other line...
 Other content.
 "#;
 
-    let hs = parse_hunks(hunks_txt).unwrap().1;
+    let hs = parse_hunks(hunks_txt, &arena).unwrap().1;
     assert_eq!(hs.len(), 2);
 
     assert_eq!(hs[0].remove.target_line, 99);
@@ -1739,10 +1749,12 @@ fn expect_text_hunks<'patch, 'arena>(file_patch: &'patch FilePatch<'arena>)
 #[cfg(test)]
 #[test]
 fn test_parse_filepatch() {
-    fn parse_filepatch<'a>(bytes: &'a [u8], want_header: bool)
+    let arena = ByteArena::new();
+
+    fn parse_filepatch<'a>(bytes: &'a [u8], arena: &'a ByteArena, want_header: bool)
         -> Result<(&'a [u8], FilePatch<'a>, Vec<String>), ErrorBuilder<'a>>
     {
-        let mut parser = InputParser::new(bytes);
+        let mut parser = InputParser::new(bytes, arena);
         parser.take_filepatch(want_header).map(|result| (result.0, result.1, parser.warnings))
     }
 
@@ -1761,7 +1773,7 @@ Some other line...
 Other content.
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1793,7 +1805,7 @@ Some other line...
 Other content.
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1822,7 +1834,7 @@ garbage3
 +ccc
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1852,7 +1864,7 @@ garbage3
 +ccc
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1882,7 +1894,7 @@ garbage3
 -ccc
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1912,7 +1924,7 @@ garbage3
 -ccc
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1951,7 +1963,7 @@ Some other line...
 Other content.
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1979,7 +1991,7 @@ rename to filename2
 +++ filename2
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -2010,7 +2022,7 @@ rename to filename2
  ddd
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -2040,7 +2052,7 @@ garbage3
  ppp
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -2072,7 +2084,7 @@ diff --git filename1 filename1
  ppp
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -2105,7 +2117,7 @@ Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
 
 "#;
 
-    let ret = parse_filepatch(filepatch_txt, false);
+    let ret = parse_filepatch(filepatch_txt, &arena, false);
     match ret {
         Err(error) => {
             assert_eq!(ParseError::from(error),
@@ -2132,7 +2144,7 @@ garbage3
  ppp
 "#;
 
-    let ret = parse_filepatch(filepatch_txt, false);
+    let ret = parse_filepatch(filepatch_txt, &arena, false);
     match ret {
         Err(error) => {
             assert_eq!(ParseError::from(error),
@@ -2153,10 +2165,12 @@ garbage3
 fn test_parse_filepatch_unix() {
     use std::os::unix::fs::PermissionsExt;
 
-    fn parse_filepatch<'a>(bytes: &'a [u8], want_header: bool)
+    let arena = ByteArena::new();
+
+    fn parse_filepatch<'a>(bytes: &'a [u8], arena: &'a ByteArena, want_header: bool)
         -> Result<(&'a [u8], FilePatch<'a>, Vec<String>), ErrorBuilder<'a>>
     {
-        let mut parser = InputParser::new(bytes);
+        let mut parser = InputParser::new(bytes, arena);
         parser.take_filepatch(want_header).map(|result| (result.0, result.1, parser.warnings))
     }
 
@@ -2174,7 +2188,7 @@ index 12a8d8a..3b7781e 120000
 \ No newline at end of file
 "#;
 
-    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, false).unwrap();
+    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, false).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(file_patch.kind(), FilePatchKind::Modify);
     assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("a/symlink1"))));
@@ -2200,7 +2214,7 @@ new mode 100755
  ddd
 "#;
 
-    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, false).unwrap();
+    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, false).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(file_patch.kind(), FilePatchKind::Modify);
     assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
@@ -2228,7 +2242,7 @@ diff --git filename2 filename2
  ddd
 "#;
 
-    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, false).unwrap();
+    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, false).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(file_patch.kind(), FilePatchKind::Modify);
     assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
@@ -2248,7 +2262,7 @@ old mode 100644
 new mode 100755
 "#;
 
-    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, false).unwrap();
+    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, false).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(file_patch.kind(), FilePatchKind::Modify);
     assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
@@ -2262,6 +2276,8 @@ new mode 100755
 #[cfg(test)]
 #[test]
 fn test_parse_patch() {
+    let arena = ByteArena::new();
+
     let patch_txt = br#"garbage1
 garbage2
 garbage3
@@ -2285,7 +2301,7 @@ garbage6
 garbage7
 "#;
 
-    let patch = parse_patch(patch_txt, 0).unwrap();
+    let patch = parse_patch(patch_txt, &arena, 0).unwrap();
 
     assert!(patch.warnings.is_empty());
 
@@ -2334,7 +2350,7 @@ rename from filename7
 rename to filename7
 "#;
 
-    let patch = parse_patch(patch_txt, 0).unwrap();
+    let patch = parse_patch(patch_txt, &arena, 0).unwrap();
 
     assert!(patch.warnings.is_empty());
 
@@ -2377,7 +2393,7 @@ rename from old name is just garbage, no git
  ccc
 "#;
 
-    let patch = parse_patch(patch_txt, 0).unwrap();
+    let patch = parse_patch(patch_txt, &arena, 0).unwrap();
 
     assert!(patch.warnings.is_empty());
 
@@ -2433,7 +2449,7 @@ index 0123456789ab..cdefedcba987 100644
  }
 "#;
 
-    let patch = parse_patch(patch_txt, 0).unwrap();
+    let patch = parse_patch(patch_txt, &arena, 0).unwrap();
 
     assert!(patch.warnings.is_empty());
 
@@ -2450,7 +2466,7 @@ index 0123456789ab..cdefedcba987 100644
  ppp
 garbage with no EOL"#;
 
-    let patch = parse_patch(filepatch_txt, 0).unwrap();
+    let patch = parse_patch(filepatch_txt, &arena, 0).unwrap();
     assert!(patch.warnings.iter().fold(false, |found, item|
 				       found || item.contains("unexpectedly ends")));
 
@@ -2472,7 +2488,7 @@ garbage with no EOL"#;
  ppp
 "#;
 
-    let patch = parse_patch(filepatch_txt, 0).unwrap();
+    let patch = parse_patch(filepatch_txt, &arena, 0).unwrap();
     assert!(patch.warnings.iter().fold(false, |found, item|
 				       found || item.contains("ignored hunk")));
 
@@ -2490,7 +2506,7 @@ index f525151..97fb028
 \ No newline at end of file
 "#;
 
-    let patch = parse_patch(filepatch_txt, 1);
+    let patch = parse_patch(filepatch_txt, &arena, 1);
     match patch {
 	Err(error) =>
 	    assert_eq!(error, ParseError::BadModeChange(0o100644, 0o120000)),
@@ -2510,7 +2526,7 @@ mod tests {
         let data = include_bytes!("../../../../testdata/big.patch");
 
         b.iter(|| {
-            black_box(parse_patch(data, 1).unwrap());
+            black_box(parse_patch(data, &arena, 1).unwrap());
         });
     }
 }

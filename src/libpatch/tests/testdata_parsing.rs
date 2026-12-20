@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use crate::patch::Patch;
 use crate::patch::unified::parser::{parse_patch, ParseError};
 use crate::patch::unified::writer::PatchWriter;
+use crate::ByteArena;
 
 
 #[cfg(test)]
@@ -68,10 +69,11 @@ fn all_files() -> Result<()> {
 
         eprintln!("Testing patch {}", path.display());
 
+        let arena = ByteArena::new();
         let patch_data = fs::read(&path)?;
 
         let strip = 0;
-        match parse_patch(&patch_data, strip) {
+        match parse_patch(&patch_data, &arena, strip) {
             Ok(patch) => { compare_output(&path, patch)?; }
             Err(error) => { compare_error(&path, error)?; }
         };
