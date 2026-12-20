@@ -1118,6 +1118,17 @@ macro_rules! assert_garbage {
 }
 
 #[cfg(test)]
+macro_rules! assert_no_match {
+    ( $parse_func:ident, $input:expr ) => {
+        {
+            let mut parser = InputParser::new($input.as_ref());
+            let ret = parser.$parse_func();
+            assert_eq!(ret, Err(ErrorBuilder::NoMatch));
+        }
+    };
+}
+
+#[cfg(test)]
 macro_rules! assert_parse_error {
     ( $parse_func:ident, $input:expr, $error:expr ) => {
         {
@@ -1154,35 +1165,25 @@ macro_rules! s { ( $byte_string:expr ) => { &$byte_string[..] } }
 #[cfg(test)]
 #[test]
 fn test_parse_oct3() {
-    fn parse_oct3(input: &[u8]) -> Result<(&[u8], u8), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_oct3().map(|result| (parser.remain(), result))
-    }
-
     // Valid numbers
     assert_parsed!(take_oct3, b"123", 0o123);
     assert_parsed!(take_oct3, b"3456", 0o345, b"6");
 
     // Various invalid sequences
-    assert_eq!(parse_oct3(b""), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"4"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"x"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"1"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"18"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"1x"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"12"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"128"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"12x"), Err(ErrorBuilder::NoMatch));
+    assert_no_match!(take_oct3, b"");
+    assert_no_match!(take_oct3, b"4");
+    assert_no_match!(take_oct3, b"x");
+    assert_no_match!(take_oct3, b"1");
+    assert_no_match!(take_oct3, b"18");
+    assert_no_match!(take_oct3, b"1x");
+    assert_no_match!(take_oct3, b"12");
+    assert_no_match!(take_oct3, b"128");
+    assert_no_match!(take_oct3, b"12x");
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_c_string() {
-    fn parse_c_string(input: &[u8]) -> Result<(&[u8], Vec<u8>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_c_string().map(|result| (parser.remain(), result))
-    }
-
     macro_rules! assert_bad_sequence {
         ($input:expr, $sequence:expr) => {
             assert_parse_error!(take_c_string, $input,
@@ -1222,18 +1223,12 @@ fn test_parse_c_string() {
                         ParseError::UnexpectedEndOfFile);
 
     // Unquoted string
-    assert_eq!(parse_c_string(b"no quote at the beginning"),
-               Err(ErrorBuilder::NoMatch))
+    assert_no_match!(take_c_string, b"no quote at the beginning");
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_filename() {
-    fn parse_filename(input: &[u8]) -> Result<(&[u8], Filename<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_filename().map(|result| (parser.remain(), result))
-    }
-
     macro_rules! assert_path {
         ($input:expr, $result:expr) => {
             assert_path!($input, $result, b"");
@@ -1265,17 +1260,12 @@ fn test_parse_filename() {
     assert_parsed!(take_filename, b"/dev/null", Filename::DevNull);
     assert_parsed!(take_filename, b"\"/dev/null\"", Filename::DevNull);
 
-    assert_eq!(parse_filename(b"  \n"), Err(ErrorBuilder::NoMatch));
+    assert_no_match!(take_filename, b"  \n");
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_mode() {
-    fn parse_mode(input: &[u8]) -> Result<(&[u8], u32), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_mode().map(|result| (parser.remain(), result))
-    }
-
     macro_rules! assert_bad_mode(
         ($mode:expr) => {
             let mode = $mode;
@@ -1293,8 +1283,8 @@ fn test_parse_mode() {
     assert_parsed!(take_mode, b"100755", 0o100755);
     assert_parsed!(take_mode, b"100644", 0o100644);
 
-    assert_eq!(parse_mode(b""), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_mode(b"x"), Err(ErrorBuilder::NoMatch));
+    assert_no_match!(take_mode, b"");
+    assert_no_match!(take_mode, b"x");
 
     assert_bad_mode!("100aaa");
     assert_bad_mode!("1");
@@ -1357,11 +1347,6 @@ fn test_parse_git_hash() {
 fn test_parse_git_metadata_line() {
     use self::GitMetadataLine::*;
 
-    fn parse_git_metadata_line(input: &[u8]) -> Result<(&[u8], GitMetadataLine<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_git_metadata_line().map(|result| (parser.remain(), result))
-    }
-
     // All of them in basic form
     assert_parsed!(take_git_metadata_line, b"index 123456789ab..fecdba98765\n", Index(b"123456789ab", b"fecdba98765", None));
     assert_parsed!(take_git_metadata_line, b"index 123456789ab..fecdba98765 100644\n", Index(b"123456789ab", b"fecdba98765", Some(0o100644)));
@@ -1378,12 +1363,10 @@ fn test_parse_git_metadata_line() {
     assert_parsed!(take_git_metadata_line, b"copy to blabla\n", CopyTo);
 
     assert_parsed!(take_git_metadata_line, b"GIT binary patch\n", GitBinaryPatch);
-    assert_eq!(parse_git_metadata_line(b"GIT binary patch ???\n"),
-               Err(ErrorBuilder::NoMatch));
+    assert_no_match!(take_git_metadata_line, b"GIT binary patch ???\n");
 
     // Random garbage
-    assert_eq!(parse_git_metadata_line(b"Bla ble bli.\n"),
-               Err(ErrorBuilder::NoMatch));
+    assert_no_match!(take_git_metadata_line, b"Bla ble bli.\n");
 }
 
 #[cfg(test)]
@@ -1477,11 +1460,6 @@ fn test_parse_hunk_line_and_count() {
 #[cfg(test)]
 #[test]
 fn test_parse_hunk_header() {
-    fn parse_hunk_header(input: &[u8]) -> Result<(&[u8], HunkHeader<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_hunk_header().map(|result| (parser.remain(), result))
-    }
-
     let h1 = HunkHeader {
         add_line: 3,
         add_count: 4,
@@ -1529,12 +1507,12 @@ fn test_parse_hunk_header() {
     assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @ function name\n", h4);
 
     // garbage with EOL
-    assert_eq!(parse_hunk_header(b"\n"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_hunk_header(b"some garbage\n"), Err(ErrorBuilder::NoMatch));
+    assert_no_match!(take_hunk_header, b"\n");
+    assert_no_match!(take_hunk_header, b"some garbage\n");
 
     // garbage without EOL
-    assert_eq!(parse_hunk_header(b""), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_hunk_header(b"some garbage"), Err(ErrorBuilder::NoMatch));
+    assert_no_match!(take_hunk_header, b"");
+    assert_no_match!(take_hunk_header, b"some garbage");
 
     assert_parse_error!(take_hunk_header, b"@@ - invalid\n",
                         ParseError::BadHunkHeader("@@ - invalid".to_string()));
