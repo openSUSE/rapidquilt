@@ -1101,11 +1101,11 @@ macro_rules! assert_parsed {
     };
     ( $parse_func:ident, $input:expr, $result:expr, $remain:expr ) => {
         {
-            let ret = $parse_func($input.as_ref());
-            let remain = ret.as_ref().map(|tuple| tuple.0);
-            let result = ret.as_ref().map(|tuple| &tuple.1);
-            assert_eq!(result, Ok(&$result), "parse result mismatch");
-            assert_eq!(remain, Ok(&$remain[..]), "parse remainder mismatch");
+            let mut parser = InputParser::new($input.as_ref());
+            let result = parser.$parse_func();
+            let remain = parser.remain();
+            assert_eq!(result.as_ref(), Ok(&$result), "parse result mismatch");
+            assert_eq!(remain, &$remain[..], "parse remainder mismatch");
         }
     };
 }
@@ -1121,7 +1121,8 @@ macro_rules! assert_garbage {
 macro_rules! assert_parse_error {
     ( $parse_func:ident, $input:expr, $error:expr ) => {
         {
-            let ret = $parse_func($input);
+            let mut parser = InputParser::new($input.as_ref());
+            let ret = parser.$parse_func();
             match ret {
                 Err(error) => {
                     assert_eq!(ParseError::from(error), $error);
@@ -1159,8 +1160,8 @@ fn test_parse_oct3() {
     }
 
     // Valid numbers
-    assert_parsed!(parse_oct3, b"123", 0o123);
-    assert_parsed!(parse_oct3, b"3456", 0o345, b"6");
+    assert_parsed!(take_oct3, b"123", 0o123);
+    assert_parsed!(take_oct3, b"3456", 0o345, b"6");
 
     // Various invalid sequences
     assert_eq!(parse_oct3(b""), Err(ErrorBuilder::NoMatch));
@@ -1191,18 +1192,18 @@ fn test_parse_c_string() {
     }
 
     // Valid escapes
-    assert_parsed!(parse_c_string, b"\"BEL: \\a\"", b"BEL: \x07".to_vec());
-    assert_parsed!(parse_c_string, b"\"BS: \\b\"", b"BS: \x08".to_vec());
-    assert_parsed!(parse_c_string, b"\"HT: \\t\"", b"HT: \x09".to_vec());
-    assert_parsed!(parse_c_string, b"\"LF: \\n\"", b"LF: \x0a".to_vec());
-    assert_parsed!(parse_c_string, b"\"VT: \\v\"", b"VT: \x0b".to_vec());
-    assert_parsed!(parse_c_string, b"\"FF: \\f\"", b"FF: \x0c".to_vec());
-    assert_parsed!(parse_c_string, b"\"CR: \\r\"", b"CR: \x0d".to_vec());
-    assert_parsed!(parse_c_string, b"\"\\\\ (backslash)\"", b"\\ (backslash)".to_vec());
-    assert_parsed!(parse_c_string, b"\"\\\" (quote)\"", b"\" (quote)".to_vec());
+    assert_parsed!(take_c_string, b"\"BEL: \\a\"", b"BEL: \x07".to_vec());
+    assert_parsed!(take_c_string, b"\"BS: \\b\"", b"BS: \x08".to_vec());
+    assert_parsed!(take_c_string, b"\"HT: \\t\"", b"HT: \x09".to_vec());
+    assert_parsed!(take_c_string, b"\"LF: \\n\"", b"LF: \x0a".to_vec());
+    assert_parsed!(take_c_string, b"\"VT: \\v\"", b"VT: \x0b".to_vec());
+    assert_parsed!(take_c_string, b"\"FF: \\f\"", b"FF: \x0c".to_vec());
+    assert_parsed!(take_c_string, b"\"CR: \\r\"", b"CR: \x0d".to_vec());
+    assert_parsed!(take_c_string, b"\"\\\\ (backslash)\"", b"\\ (backslash)".to_vec());
+    assert_parsed!(take_c_string, b"\"\\\" (quote)\"", b"\" (quote)".to_vec());
 
-    assert_parsed!(parse_c_string, b"\"\\141\\142\\143\"", b"abc".to_vec());
-    assert_parsed!(parse_c_string, b"\"\\201\"", b"\x81".to_vec());
+    assert_parsed!(take_c_string, b"\"\\141\\142\\143\"", b"abc".to_vec());
+    assert_parsed!(take_c_string, b"\"\\201\"", b"\x81".to_vec());
 
     // Invalid escapes
     assert_bad_sequence!(b"\"Unknown \\! escape\"", "\\!");
@@ -1239,7 +1240,7 @@ fn test_parse_filename() {
             assert_path!($input, $result, b"");
         };
         ($input:expr, $result:expr, $remain:expr) => {
-            assert_parsed!(parse_filename, $input, Filename::Real(Cow::Owned(PathBuf::from($result))), $remain);
+            assert_parsed!(take_filename, $input, Filename::Real(Cow::Owned(PathBuf::from($result))), $remain);
         };
     }
 
@@ -1262,8 +1263,8 @@ fn test_parse_filename() {
     assert_path!(b"\"Sudden newline\n", "\"Sudden", b" newline\n");
     assert_path!(b"\"\\999 (quoted)\"", "\"\\999", b" (quoted)\"");
 
-    assert_parsed!(parse_filename, b"/dev/null", Filename::DevNull);
-    assert_parsed!(parse_filename, b"\"/dev/null\"", Filename::DevNull);
+    assert_parsed!(take_filename, b"/dev/null", Filename::DevNull);
+    assert_parsed!(take_filename, b"\"/dev/null\"", Filename::DevNull);
 
     assert_eq!(parse_filename(b"  \n"), Err(ErrorBuilder::NoMatch));
 }
@@ -1280,18 +1281,18 @@ fn test_parse_mode() {
         ($mode:expr) => {
             let mode = $mode;
             assert_parse_error!(
-                parse_mode, mode.as_bytes(),
+                take_mode, mode.as_bytes(),
                 ParseError::BadMode(mode.to_string()));
         };
     );
 
-    assert_parsed!(parse_mode, b"123456", 0o123456);
-    assert_parsed!(parse_mode, b"012345", 0o12345);
-    assert_parsed!(parse_mode, b"   123456", 0o123456);
-    assert_parsed!(parse_mode, b"   012345", 0o12345);
+    assert_parsed!(take_mode, b"123456", 0o123456);
+    assert_parsed!(take_mode, b"012345", 0o12345);
+    assert_parsed!(take_mode, b"   123456", 0o123456);
+    assert_parsed!(take_mode, b"   012345", 0o12345);
 
-    assert_parsed!(parse_mode, b"100755", 0o100755);
-    assert_parsed!(parse_mode, b"100644", 0o100644);
+    assert_parsed!(take_mode, b"100755", 0o100755);
+    assert_parsed!(take_mode, b"100644", 0o100644);
 
     assert_eq!(parse_mode(b""), Err(ErrorBuilder::NoMatch));
     assert_eq!(parse_mode(b"x"), Err(ErrorBuilder::NoMatch));
@@ -1303,7 +1304,7 @@ fn test_parse_mode() {
 
     // Report only the mode, not the rest of the line
     assert_parse_error!(
-        parse_mode, b"100abc, more input here",
+        take_mode, b"100abc, more input here",
                 ParseError::BadMode("100abc".to_string()));
 }
 
@@ -1312,53 +1313,43 @@ fn test_parse_mode() {
 fn test_parse_metadata_line() {
     use self::MetadataLine::*;
 
-    fn parse_metadata_line(input: &[u8]) -> Result<(&[u8], MetadataLine<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_metadata_line().map(|result| (parser.remain(), result))
-    }
-
     // All of them in basic form
-    assert_parsed!(parse_metadata_line, b"diff --git aaa bbb\n", GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb")))));
+    assert_parsed!(take_metadata_line, b"diff --git aaa bbb\n", GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb")))));
 
-    assert_parsed!(parse_metadata_line, b"--- aaa\n", MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa")))));
-    assert_parsed!(parse_metadata_line, b"+++ aaa\n", PlusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa")))));
+    assert_parsed!(take_metadata_line, b"--- aaa\n", MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa")))));
+    assert_parsed!(take_metadata_line, b"+++ aaa\n", PlusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa")))));
 
     // Filename with date
-    assert_parsed!(parse_metadata_line, b"--- a/bla/ble.c	2013-09-23 18:41:09.000000000 -0400\n", MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("a/bla/ble.c")))));
+    assert_parsed!(take_metadata_line, b"--- a/bla/ble.c	2013-09-23 18:41:09.000000000 -0400\n", MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("a/bla/ble.c")))));
 
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_git_hash() {
-    fn parse_git_hash(input: &[u8]) -> Result<(&[u8], &[u8]), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_git_hash().map(|result| (parser.remain(), result))
-    }
-
     // A shortened SHA1
     let hash = b"3505ee3";
-    assert_parsed!(parse_git_hash, hash, s!(hash));
+    assert_parsed!(take_git_hash, hash, s!(hash));
 
     // A full SHA1 (of an empty file)
     let hash = b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-    assert_parsed!(parse_git_hash, hash, s!(hash));
+    assert_parsed!(take_git_hash, hash, s!(hash));
 
     // An oversized SHA1 (GNU patch does not check maximum length)
     let hash = b"0123456789abcdef0123456789abcdef0123456789abcdef";
-    assert_parsed!(parse_git_hash, hash, s!(hash));
+    assert_parsed!(take_git_hash, hash, s!(hash));
 
     // An HASH terminated by a non-hex character
-    assert_parsed!(parse_git_hash, b"123456:other", s!(b"123456"), s!(b":other"));
+    assert_parsed!(take_git_hash, b"123456:other", s!(b"123456"), s!(b":other"));
 
     // Invalid sequences
-    assert_parse_error!(parse_git_hash, b"",
+    assert_parse_error!(take_git_hash, b"",
                         ParseError::BadHash("".to_string()));
 
-    assert_parse_error!(parse_git_hash, b" \t 123456",
+    assert_parse_error!(take_git_hash, b" \t 123456",
                         ParseError::BadHash("".to_string()));
 
-    assert_parse_error!(parse_git_hash, b"non-hex",
+    assert_parse_error!(take_git_hash, b"non-hex",
                         ParseError::BadHash("non".to_string()));
 }
 
@@ -1373,21 +1364,21 @@ fn test_parse_git_metadata_line() {
     }
 
     // All of them in basic form
-    assert_parsed!(parse_git_metadata_line, b"index 123456789ab..fecdba98765\n", Index(b"123456789ab", b"fecdba98765", None));
-    assert_parsed!(parse_git_metadata_line, b"index 123456789ab..fecdba98765 100644\n", Index(b"123456789ab", b"fecdba98765", Some(0o100644)));
+    assert_parsed!(take_git_metadata_line, b"index 123456789ab..fecdba98765\n", Index(b"123456789ab", b"fecdba98765", None));
+    assert_parsed!(take_git_metadata_line, b"index 123456789ab..fecdba98765 100644\n", Index(b"123456789ab", b"fecdba98765", Some(0o100644)));
 
-    assert_parsed!(parse_git_metadata_line, b"old mode 100644\n",         OldMode(0o100644));
-    assert_parsed!(parse_git_metadata_line, b"new mode 100644\n",         NewMode(0o100644));
-    assert_parsed!(parse_git_metadata_line, b"deleted file mode 100644\n", DeletedFileMode(0o100644));
-    assert_parsed!(parse_git_metadata_line, b"new file mode 100644\n",    NewFileMode(0o100644));
+    assert_parsed!(take_git_metadata_line, b"old mode 100644\n",         OldMode(0o100644));
+    assert_parsed!(take_git_metadata_line, b"new mode 100644\n",         NewMode(0o100644));
+    assert_parsed!(take_git_metadata_line, b"deleted file mode 100644\n", DeletedFileMode(0o100644));
+    assert_parsed!(take_git_metadata_line, b"new file mode 100644\n",    NewFileMode(0o100644));
 
-    assert_parsed!(parse_git_metadata_line, b"rename from blabla\n", RenameFrom);
-    assert_parsed!(parse_git_metadata_line, b"rename to blabla\n", RenameTo);
+    assert_parsed!(take_git_metadata_line, b"rename from blabla\n", RenameFrom);
+    assert_parsed!(take_git_metadata_line, b"rename to blabla\n", RenameTo);
 
-    assert_parsed!(parse_git_metadata_line, b"copy from blabla\n", CopyFrom);
-    assert_parsed!(parse_git_metadata_line, b"copy to blabla\n", CopyTo);
+    assert_parsed!(take_git_metadata_line, b"copy from blabla\n", CopyFrom);
+    assert_parsed!(take_git_metadata_line, b"copy to blabla\n", CopyTo);
 
-    assert_parsed!(parse_git_metadata_line, b"GIT binary patch\n", GitBinaryPatch);
+    assert_parsed!(take_git_metadata_line, b"GIT binary patch\n", GitBinaryPatch);
     assert_eq!(parse_git_metadata_line(b"GIT binary patch ???\n"),
                Err(ErrorBuilder::NoMatch));
 
@@ -1402,33 +1393,28 @@ fn test_parse_patch_line() {
     use self::PatchLine::*;
     use self::MetadataLine::*;
 
-    fn parse_patch_line(input: &[u8]) -> Result<(&[u8], PatchLine<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_patch_line().map(|result| (parser.remain(), result))
-    }
+    assert_parsed!(take_patch_line, b"diff --git aaa bbb\n", Metadata(GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
+    assert_parsed!(take_patch_line, b"--- aaa\n", Metadata(MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa"))))));
+    assert_parsed!(take_patch_line, b"+++ bbb\n", Metadata(PlusFilename(Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
 
-    assert_parsed!(parse_patch_line, b"diff --git aaa bbb\n", Metadata(GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
-    assert_parsed!(parse_patch_line, b"--- aaa\n", Metadata(MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa"))))));
-    assert_parsed!(parse_patch_line, b"+++ bbb\n", Metadata(PlusFilename(Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
+    assert_garbage!(take_patch_line, b"Bla ble bli.\n");
 
-    assert_garbage!(parse_patch_line, b"Bla ble bli.\n");
+    assert_garbage!(take_patch_line, b"index 0123456789a..fedcba98765 100644\n");
 
-    assert_garbage!(parse_patch_line, b"index 0123456789a..fedcba98765 100644\n");
+    assert_garbage!(take_patch_line, b"old mode 100644\n");
+    assert_garbage!(take_patch_line, b"new mode 100755\n");
+    assert_garbage!(take_patch_line, b"deleted file mode 100644\n");
+    assert_garbage!(take_patch_line, b"new file mode 100644\n");
 
-    assert_garbage!(parse_patch_line, b"old mode 100644\n");
-    assert_garbage!(parse_patch_line, b"new mode 100755\n");
-    assert_garbage!(parse_patch_line, b"deleted file mode 100644\n");
-    assert_garbage!(parse_patch_line, b"new file mode 100644\n");
+    assert_garbage!(take_patch_line, b"rename from oldname\n");
+    assert_garbage!(take_patch_line, b"rename to newname\n");
+    assert_garbage!(take_patch_line, b"copy from oldname\n");
+    assert_garbage!(take_patch_line, b"copy to newname\n");
+    assert_garbage!(take_patch_line, b"GIT binary patch\n");
 
-    assert_garbage!(parse_patch_line, b"rename from oldname\n");
-    assert_garbage!(parse_patch_line, b"rename to newname\n");
-    assert_garbage!(parse_patch_line, b"copy from oldname\n");
-    assert_garbage!(parse_patch_line, b"copy to newname\n");
-    assert_garbage!(parse_patch_line, b"GIT binary patch\n");
+    assert_parsed!(take_patch_line, b"", EndOfPatch);
 
-    assert_parsed!(parse_patch_line, b"", EndOfPatch);
-
-    assert_garbage!(parse_patch_line, b"No newline at EOF");
+    assert_garbage!(take_patch_line, b"No newline at EOF");
 }
 
 #[cfg(test)]
@@ -1438,70 +1424,55 @@ fn test_parse_git_patch_line() {
     use self::MetadataLine::*;
     use self::GitMetadataLine::*;
 
-    fn parse_git_patch_line(input: &[u8]) -> Result<(&[u8], PatchLine<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_git_patch_line().map(|result| (parser.remain(), result))
-    }
+    assert_parsed!(take_git_patch_line, b"diff --git aaa bbb\n", Metadata(GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
+    assert_parsed!(take_git_patch_line, b"--- aaa\n", Metadata(MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa"))))));
 
-    assert_parsed!(parse_git_patch_line, b"diff --git aaa bbb\n", Metadata(GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
-    assert_parsed!(parse_git_patch_line, b"--- aaa\n", Metadata(MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa"))))));
+    assert_garbage!(take_git_patch_line, b"Bla ble bli.\n");
 
-    assert_garbage!(parse_git_patch_line, b"Bla ble bli.\n");
+    assert_parsed!(take_git_patch_line, b"index 0123456789a..fedcba98765 100644\n", GitMetadata(Index(b"0123456789a", b"fedcba98765", Some(0o100644))));
 
-    assert_parsed!(parse_git_patch_line, b"index 0123456789a..fedcba98765 100644\n", GitMetadata(Index(b"0123456789a", b"fedcba98765", Some(0o100644))));
+    assert_parsed!(take_git_patch_line, b"old mode 100644\n",          GitMetadata(OldMode(0o100644)));
+    assert_parsed!(take_git_patch_line, b"new mode 100755\n",          GitMetadata(NewMode(0o100755)));
+    assert_parsed!(take_git_patch_line, b"deleted file mode 100644\n", GitMetadata(DeletedFileMode(0o100644)));
+    assert_parsed!(take_git_patch_line, b"new file mode 100644\n",     GitMetadata(NewFileMode(0o100644)));
 
-    assert_parsed!(parse_git_patch_line, b"old mode 100644\n",          GitMetadata(OldMode(0o100644)));
-    assert_parsed!(parse_git_patch_line, b"new mode 100755\n",          GitMetadata(NewMode(0o100755)));
-    assert_parsed!(parse_git_patch_line, b"deleted file mode 100644\n", GitMetadata(DeletedFileMode(0o100644)));
-    assert_parsed!(parse_git_patch_line, b"new file mode 100644\n",     GitMetadata(NewFileMode(0o100644)));
+    assert_parsed!(take_git_patch_line, b"rename from oldname\n", GitMetadata(RenameFrom));
+    assert_parsed!(take_git_patch_line, b"rename to newname\n", GitMetadata(RenameTo));
+    assert_parsed!(take_git_patch_line, b"copy from oldname\n", GitMetadata(CopyFrom));
+    assert_parsed!(take_git_patch_line, b"copy to newname\n", GitMetadata(CopyTo));
+    assert_parsed!(take_git_patch_line, b"GIT binary patch\n", GitMetadata(GitBinaryPatch));
 
-    assert_parsed!(parse_git_patch_line, b"rename from oldname\n", GitMetadata(RenameFrom));
-    assert_parsed!(parse_git_patch_line, b"rename to newname\n", GitMetadata(RenameTo));
-    assert_parsed!(parse_git_patch_line, b"copy from oldname\n", GitMetadata(CopyFrom));
-    assert_parsed!(parse_git_patch_line, b"copy to newname\n", GitMetadata(CopyTo));
-    assert_parsed!(parse_git_patch_line, b"GIT binary patch\n", GitMetadata(GitBinaryPatch));
+    assert_parsed!(take_git_patch_line, b"", EndOfPatch);
 
-    assert_parsed!(parse_git_patch_line, b"", EndOfPatch);
-
-    assert_garbage!(parse_git_patch_line, b"No newline at EOF");
+    assert_garbage!(take_git_patch_line, b"No newline at EOF");
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_number_usize() {
-    fn parse_number_usize(input: &[u8]) -> Result<(&[u8], usize), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_number_usize().map(|result| (parser.remain(), result))
-    }
-
-    assert_parsed!(parse_number_usize, b"0", 0);
-    assert_parsed!(parse_number_usize, b"1", 1);
-    assert_parsed!(parse_number_usize, b"123", 123);
+    assert_parsed!(take_number_usize, b"0", 0);
+    assert_parsed!(take_number_usize, b"1", 1);
+    assert_parsed!(take_number_usize, b"123", 123);
 
     let num = "";
-    assert_parse_error!(parse_number_usize, num.as_bytes(),
+    assert_parse_error!(take_number_usize, num.as_bytes(),
                         ParseError::BadNumber(num.to_string()));
 
     let num = "xyz";
-    assert_parse_error!(parse_number_usize, num.as_bytes(),
+    assert_parse_error!(take_number_usize, num.as_bytes(),
                         ParseError::BadNumber(num.to_string()));
 
     let num = "123456789012345678901234567890";
-    assert_parse_error!(parse_number_usize, num.as_bytes(),
+    assert_parse_error!(take_number_usize, num.as_bytes(),
                         ParseError::NumberTooBig(num.to_string()));
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_hunk_line_and_count() {
-    fn parse_hunk_line_and_count(input: &[u8]) -> Result<(&[u8], (usize, usize)), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_hunk_line_and_count().map(|result| (parser.remain(), result))
-    }
-
-    assert_parsed!(parse_hunk_line_and_count, b"2", (2, 1));
-    assert_parsed!(parse_hunk_line_and_count, b"2,3", (2, 3));
-    assert_parsed!(parse_hunk_line_and_count, b"123,456", (123, 456));
+    assert_parsed!(take_hunk_line_and_count, b"2", (2, 1));
+    assert_parsed!(take_hunk_line_and_count, b"2,3", (2, 3));
+    assert_parsed!(take_hunk_line_and_count, b"123,456", (123, 456));
 }
 
 #[cfg(test)]
@@ -1521,8 +1492,8 @@ fn test_parse_hunk_header() {
         function: &b""[..],
     };
 
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @@\n", h1);
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @\n", h1);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @@\n", h1);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @\n", h1);
 
     let h2 = HunkHeader {
         add_line: 6,
@@ -1533,8 +1504,8 @@ fn test_parse_hunk_header() {
         function: &b""[..],
     };
 
-    assert_parsed!(parse_hunk_header, b"@@ -5 +6 @@\n", h2);
-    assert_parsed!(parse_hunk_header, b"@@ -5 +6 @\n", h2);
+    assert_parsed!(take_hunk_header, b"@@ -5 +6 @@\n", h2);
+    assert_parsed!(take_hunk_header, b"@@ -5 +6 @\n", h2);
 
     let h3 = HunkHeader {
         add_line: 3,
@@ -1544,7 +1515,7 @@ fn test_parse_hunk_header() {
 
         function: s!(b"function name"),
     };
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @@ function name\n", h3);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @@ function name\n", h3);
 
     let h4 = HunkHeader {
         add_line: 3,
@@ -1554,9 +1525,9 @@ fn test_parse_hunk_header() {
 
         function: s!(b""),
     };
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @@function name\n", h4);
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @function name\n", h4);
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @ function name\n", h4);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @@function name\n", h4);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @function name\n", h4);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @ function name\n", h4);
 
     // garbage with EOL
     assert_eq!(parse_hunk_header(b"\n"), Err(ErrorBuilder::NoMatch));
@@ -1566,53 +1537,48 @@ fn test_parse_hunk_header() {
     assert_eq!(parse_hunk_header(b""), Err(ErrorBuilder::NoMatch));
     assert_eq!(parse_hunk_header(b"some garbage"), Err(ErrorBuilder::NoMatch));
 
-    assert_parse_error!(parse_hunk_header, b"@@ - invalid\n",
+    assert_parse_error!(take_hunk_header, b"@@ - invalid\n",
                         ParseError::BadHunkHeader("@@ - invalid".to_string()));
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_hunk_line() {
-    fn parse_hunk_line(input: &[u8]) -> Result<(&[u8], (HunkLineType, &[u8])), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_hunk_line().map(|result| (parser.remain(), result))
-    }
-
     // Adding
-    assert_parsed!(parse_hunk_line, b"+\n",                 (HunkLineType::Add, s!(b"\n")));
-    assert_parsed!(parse_hunk_line, b"+aaa\n",              (HunkLineType::Add, s!(b"aaa\n")));
-    assert_parsed!(parse_hunk_line, b"+    bla ble bli;\n", (HunkLineType::Add, s!(b"    bla ble bli;\n")));
+    assert_parsed!(take_hunk_line, b"+\n",                 (HunkLineType::Add, s!(b"\n")));
+    assert_parsed!(take_hunk_line, b"+aaa\n",              (HunkLineType::Add, s!(b"aaa\n")));
+    assert_parsed!(take_hunk_line, b"+    bla ble bli;\n", (HunkLineType::Add, s!(b"    bla ble bli;\n")));
 
     // Removing
-    assert_parsed!(parse_hunk_line, b"-\n",                 (HunkLineType::Remove, s!(b"\n")));
-    assert_parsed!(parse_hunk_line, b"-aaa\n",              (HunkLineType::Remove, s!(b"aaa\n")));
-    assert_parsed!(parse_hunk_line, b"-    bla ble bli;\n", (HunkLineType::Remove, s!(b"    bla ble bli;\n")));
+    assert_parsed!(take_hunk_line, b"-\n",                 (HunkLineType::Remove, s!(b"\n")));
+    assert_parsed!(take_hunk_line, b"-aaa\n",              (HunkLineType::Remove, s!(b"aaa\n")));
+    assert_parsed!(take_hunk_line, b"-    bla ble bli;\n", (HunkLineType::Remove, s!(b"    bla ble bli;\n")));
 
     // Context
-    assert_parsed!(parse_hunk_line, b" \n",                 (HunkLineType::Context, s!(b"\n")));
-    assert_parsed!(parse_hunk_line, b" aaa\n",              (HunkLineType::Context, s!(b"aaa\n")));
-    assert_parsed!(parse_hunk_line, b"     bla ble bli;\n", (HunkLineType::Context, s!(b"    bla ble bli;\n")));
+    assert_parsed!(take_hunk_line, b" \n",                 (HunkLineType::Context, s!(b"\n")));
+    assert_parsed!(take_hunk_line, b" aaa\n",              (HunkLineType::Context, s!(b"aaa\n")));
+    assert_parsed!(take_hunk_line, b"     bla ble bli;\n", (HunkLineType::Context, s!(b"    bla ble bli;\n")));
 
     // No newline...
-    assert_parsed!(parse_hunk_line, b"+    bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Add,     s!(b"    bla ble bli;")));
-    assert_parsed!(parse_hunk_line, b"-    bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Remove,  s!(b"    bla ble bli;")));
-    assert_parsed!(parse_hunk_line, b"     bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Context, s!(b"    bla ble bli;")));
+    assert_parsed!(take_hunk_line, b"+    bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Add,     s!(b"    bla ble bli;")));
+    assert_parsed!(take_hunk_line, b"-    bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Remove,  s!(b"    bla ble bli;")));
+    assert_parsed!(take_hunk_line, b"     bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Context, s!(b"    bla ble bli;")));
 
     // Localized newline...
-    assert_parsed!(parse_hunk_line, "     bla ble bli;\n\\ Chybí znak konce řádku na konci souboru\n".as_bytes(), (HunkLineType::Context, s!(b"    bla ble bli;")));
+    assert_parsed!(take_hunk_line, "     bla ble bli;\n\\ Chybí znak konce řádku na konci souboru\n".as_bytes(), (HunkLineType::Context, s!(b"    bla ble bli;")));
 
     // XXX: patch specialty: See comment in `hunk_line`.
-    assert_parsed!(parse_hunk_line, b"\t\n",                 (HunkLineType::Context, s!(b"\t\n")));
-    assert_parsed!(parse_hunk_line, b"\taaa\n",              (HunkLineType::Context, s!(b"\taaa\n")));
-    assert_parsed!(parse_hunk_line, b"\t\tbla ble bli;\n",   (HunkLineType::Context, s!(b"\t\tbla ble bli;\n")));
+    assert_parsed!(take_hunk_line, b"\t\n",                 (HunkLineType::Context, s!(b"\t\n")));
+    assert_parsed!(take_hunk_line, b"\taaa\n",              (HunkLineType::Context, s!(b"\taaa\n")));
+    assert_parsed!(take_hunk_line, b"\t\tbla ble bli;\n",   (HunkLineType::Context, s!(b"\t\tbla ble bli;\n")));
 
     // XXX: patch specialty: See comment in `hunk_line`.
-    assert_parsed!(parse_hunk_line, b"\n", (HunkLineType::Context, s!(b"\n")));
+    assert_parsed!(take_hunk_line, b"\n", (HunkLineType::Context, s!(b"\n")));
 
     // Bad line
-    assert_parse_error!(parse_hunk_line, b"wtf is this\n",
+    assert_parse_error!(take_hunk_line, b"wtf is this\n",
                         ParseError::BadLineInHunk("wtf is this".to_string()));
-    assert_parse_error!(parse_hunk_line, b"wtf",
+    assert_parse_error!(take_hunk_line, b"wtf",
                         ParseError::BadLineInHunk("wtf".to_string()));
 }
 
@@ -1655,7 +1621,7 @@ fn test_parse_hunk() {
  bbb
  ccc
 "#;
-    assert_parse_error!(parse_hunk, s!(hunk_txt),
+    assert_parse_error!(take_hunk, hunk_txt,
                         ParseError::UnexpectedEndOfFile);
 
 
@@ -1666,7 +1632,7 @@ fn test_parse_hunk() {
  ccc
 xxxxx
 "#;
-    assert_parse_error!(parse_hunk, s!(hunk_txt),
+    assert_parse_error!(take_hunk, hunk_txt,
                         ParseError::BadLineInHunk("xxxxx".to_string()));
 
 
@@ -1677,11 +1643,11 @@ xxxxx
 -ccc
  ddd
 "#;
-    assert_parse_error!(parse_hunk, s!(hunk_txt),
+    assert_parse_error!(take_hunk, hunk_txt,
                         ParseError::BadLineInHunk(" ddd".to_string()));
 
     // Invalid hunk header
-    assert_parse_error!(parse_hunk, b"@@ - invalid\n",
+    assert_parse_error!(take_hunk, b"@@ - invalid\n",
                         ParseError::BadHunkHeader("@@ - invalid".to_string()));
 }
 
