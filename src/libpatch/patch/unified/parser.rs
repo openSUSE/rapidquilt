@@ -244,62 +244,6 @@ enum HunkLineType {
     Context,
 }
 
-#[cfg(test)]
-macro_rules! assert_parsed {
-    ( $parse_func:ident, $input:expr, $result:expr ) => {
-        assert_parsed!($parse_func, $input, $result, b"")
-    };
-    ( $parse_func:ident, $input:expr, $result:expr, $remain:expr ) => {
-        {
-            let ret = $parse_func($input.as_ref());
-            let remain = ret.as_ref().map(|tuple| tuple.0);
-            let result = ret.as_ref().map(|tuple| &tuple.1);
-            assert_eq!(result, Ok(&$result), "parse result mismatch");
-            assert_eq!(remain, Ok(&$remain[..]), "parse remainder mismatch");
-        }
-    };
-}
-
-#[cfg(test)]
-macro_rules! assert_garbage {
-    ( $parse_func:ident, $input:expr) => {
-	assert_parsed!($parse_func, $input, Garbage($input))
-    };
-}
-
-#[cfg(test)]
-macro_rules! assert_parse_error {
-    ( $parse_func:ident, $input:expr, $error:expr ) => {
-        {
-            let ret = $parse_func($input);
-            match ret {
-                Err(error) => {
-                    assert_eq!(ParseError::from(error), $error);
-                }
-
-                _ => {
-                    panic!("Parsing {:?}, got unexpected return: {:?}", $input, ret);
-                }
-            }
-        }
-    };
-}
-
-#[cfg(test)]
-macro_rules! assert_lines_eq {
-    ( $input:expr, $lines:expr ) => {
-        {
-            for (line, expect) in $input.split(|&c| c == b'\n').zip($lines) {
-                assert_eq!(line, expect.as_bytes());
-            }
-        }
-    };
-}
-
-/// Shortcut to make slice from byte string literal
-#[cfg(test)]
-macro_rules! s { ( $byte_string:expr ) => { &$byte_string[..] } }
-
 struct InputParser<'a> {
     input: &'a [u8],
     pos: usize,
@@ -998,6 +942,214 @@ impl<'a> InputParser<'a> {
     }
 }
 
+#[derive(Debug, Default)]
+struct FilePatchMetadata<'a> {
+    old_filename: Option<Filename<'a>>,
+    new_filename: Option<Filename<'a>>,
+    rename_from: bool,
+    rename_to: bool,
+    old_permissions: Option<Permissions>,
+    new_permissions: Option<Permissions>,
+    old_hash: Option<&'a [u8]>,
+    new_hash: Option<&'a [u8]>,
+}
+
+impl<'a> FilePatchMetadata<'a> {
+    pub fn have_filename(&self) -> bool {
+        self.old_filename.is_some() || self.new_filename.is_some()
+    }
+
+    pub fn recognize_kind(&self, hunks: &[TextHunk]) -> FilePatchKind {
+        // Check if the patch source or target is a zero-length file.
+        if hunks.len() == 1 {
+            let only_hunk = &hunks[0];
+
+            if only_hunk.suffix_context == 0 && only_hunk.prefix_context == 0 {
+                if only_hunk.add.content.is_empty() &&
+                  !only_hunk.remove.content.is_empty()
+                {
+                    return FilePatchKind::Delete;
+                }
+
+                if !only_hunk.add.content.is_empty() &&
+                  only_hunk.remove.content.is_empty()
+                {
+                    return FilePatchKind::Create;
+                }
+            }
+        }
+
+        // Then it is modifying type
+        FilePatchKind::Modify
+    }
+
+    /// This function will return `None` if some necessary metadata is missing
+    pub fn build_filepatch(self, hunks: HunksVec<'a>) -> Option<FilePatch<'a>> {
+        let builder = FilePatchBuilder::default();
+
+        // Set the kind
+        let builder = builder.kind(self.recognize_kind(&hunks));
+
+        // Set the filenames
+        let has_old_filename = matches!(self.old_filename, Some(Filename::Real(_)));
+        let has_new_filename = matches!(self.new_filename, Some(Filename::Real(_)));
+
+        let builder = if self.rename_from && self.rename_to {
+            // If it is renaming patch, we must have both filenames
+            if !has_old_filename || !has_new_filename {
+                return None;
+            }
+
+            builder.is_rename(true)
+        } else {
+            // If it is non-renaming patch, we must have at least one filename
+            if !has_old_filename && !has_new_filename {
+                return None;
+            }
+
+            builder
+        };
+
+        // Move out the filenames
+        let old_filename = match self.old_filename {
+            Some(Filename::Real(old_filename)) => Some(old_filename),
+            _ => None,
+        };
+        let new_filename = match self.new_filename {
+            Some(Filename::Real(new_filename)) => Some(new_filename),
+            _ => None,
+        };
+
+        let builder = builder
+            .old_filename(old_filename)
+            .new_filename(new_filename)
+
+            // Set the permissions
+            .old_permissions(self.old_permissions)
+            .new_permissions(self.new_permissions)
+
+            // Set file hashes
+            .old_hash(self.old_hash)
+            .new_hash(self.new_hash)
+
+            // Set the hunks
+            .hunks(hunks);
+
+        // Build
+        Some(builder.build().unwrap()) // NOTE(unwrap): It would be our bug if we didn't provide all necessary values.
+    }
+
+    /// This function will return `None` if some necessary metadata is missing
+    pub fn build_hunkless_filepatch(self) -> Option<FilePatch<'a>> {
+        self.build_filepatch(HunksVec::new())
+    }
+}
+
+pub fn parse_patch(bytes: &[u8], strip: usize) -> Result<Patch<'_>, ParseError> {
+    let mut parser = InputParser::new(bytes);
+
+    let mut wants_header = true;
+    let mut header = &bytes[..0];
+    let mut file_patches = Vec::<FilePatch>::new();
+
+    loop {
+        // Parse one filepatch at time. If it is the first one, ask it to give us its header as well.
+        let (filepatch_header, mut filepatch) = match parser.take_filepatch(wants_header) {
+            // We got one
+            Ok(header_and_filepatch) => header_and_filepatch,
+
+            // No more filepatches...
+            Err(NoMatch) => break,
+
+            // Actual error
+            Err(err) => {
+                return Err(ParseError::from(err));
+            }
+        };
+
+        // Complain if file type changes
+        if let (Some(old_permissions), Some(new_permissions)) = (filepatch.old_permissions(), filepatch.new_permissions()) {
+            let old_mode = old_permissions.mode();
+            let new_mode = new_permissions.mode();
+            if (old_mode ^ new_mode) & 0o170000 != 0 {
+                return Err(ParseError::BadModeChange(old_mode, new_mode));
+            }
+        }
+
+        if wants_header {
+            // We take header from the first FilePatch and then we don't want any more
+            header = filepatch_header;
+            wants_header = false;
+        }
+
+        filepatch.strip(strip);
+        file_patches.push(filepatch);
+    }
+
+    Ok(Patch {
+        header,
+        file_patches,
+        warnings: parser.warnings,
+    })
+}
+
+
+#[cfg(test)]
+macro_rules! assert_parsed {
+    ( $parse_func:ident, $input:expr, $result:expr ) => {
+        assert_parsed!($parse_func, $input, $result, b"")
+    };
+    ( $parse_func:ident, $input:expr, $result:expr, $remain:expr ) => {
+        {
+            let ret = $parse_func($input.as_ref());
+            let remain = ret.as_ref().map(|tuple| tuple.0);
+            let result = ret.as_ref().map(|tuple| &tuple.1);
+            assert_eq!(result, Ok(&$result), "parse result mismatch");
+            assert_eq!(remain, Ok(&$remain[..]), "parse remainder mismatch");
+        }
+    };
+}
+
+#[cfg(test)]
+macro_rules! assert_garbage {
+    ( $parse_func:ident, $input:expr) => {
+        assert_parsed!($parse_func, $input, Garbage($input))
+    };
+}
+
+#[cfg(test)]
+macro_rules! assert_parse_error {
+    ( $parse_func:ident, $input:expr, $error:expr ) => {
+        {
+            let ret = $parse_func($input);
+            match ret {
+                Err(error) => {
+                    assert_eq!(ParseError::from(error), $error);
+                }
+
+                _ => {
+                    panic!("Parsing {:?}, got unexpected return: {:?}", $input, ret);
+                }
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+macro_rules! assert_lines_eq {
+    ( $input:expr, $lines:expr ) => {
+        {
+            for (line, expect) in $input.split(|&c| c == b'\n').zip($lines) {
+                assert_eq!(line, expect.as_bytes());
+            }
+        }
+    };
+}
+
+/// Shortcut to make slice from byte string literal
+#[cfg(test)]
+macro_rules! s { ( $byte_string:expr ) => { &$byte_string[..] } }
+
 #[cfg(test)]
 #[test]
 fn test_parse_oct3() {
@@ -1021,7 +1173,6 @@ fn test_parse_oct3() {
     assert_eq!(parse_oct3(b"128"), Err(ErrorBuilder::NoMatch));
     assert_eq!(parse_oct3(b"12x"), Err(ErrorBuilder::NoMatch));
 }
-
 
 #[cfg(test)]
 #[test]
@@ -1566,109 +1717,6 @@ Other content.
     assert_eq!(hs[1].function, b"place2");
 }
 
-#[derive(Debug, Default)]
-struct FilePatchMetadata<'a> {
-    old_filename: Option<Filename<'a>>,
-    new_filename: Option<Filename<'a>>,
-    rename_from: bool,
-    rename_to: bool,
-    old_permissions: Option<Permissions>,
-    new_permissions: Option<Permissions>,
-    old_hash: Option<&'a [u8]>,
-    new_hash: Option<&'a [u8]>,
-}
-
-impl<'a> FilePatchMetadata<'a> {
-    pub fn have_filename(&self) -> bool {
-        self.old_filename.is_some() || self.new_filename.is_some()
-    }
-
-    pub fn recognize_kind(&self, hunks: &[TextHunk]) -> FilePatchKind {
-        // Check if the patch source or target is a zero-length file.
-        if hunks.len() == 1 {
-            let only_hunk = &hunks[0];
-
-            if only_hunk.suffix_context == 0 && only_hunk.prefix_context == 0 {
-                if only_hunk.add.content.is_empty() &&
-                  !only_hunk.remove.content.is_empty()
-                {
-                    return FilePatchKind::Delete;
-                }
-
-                if !only_hunk.add.content.is_empty() &&
-                  only_hunk.remove.content.is_empty()
-                {
-                    return FilePatchKind::Create;
-                }
-            }
-        }
-
-        // Then it is modifying type
-        FilePatchKind::Modify
-    }
-
-    /// This function will return `None` if some necessary metadata is missing
-    pub fn build_filepatch(self, hunks: HunksVec<'a>) -> Option<FilePatch<'a>> {
-        let builder = FilePatchBuilder::default();
-
-        // Set the kind
-        let builder = builder.kind(self.recognize_kind(&hunks));
-
-        // Set the filenames
-        let has_old_filename = matches!(self.old_filename, Some(Filename::Real(_)));
-        let has_new_filename = matches!(self.new_filename, Some(Filename::Real(_)));
-
-        let builder = if self.rename_from && self.rename_to {
-            // If it is renaming patch, we must have both filenames
-            if !has_old_filename || !has_new_filename {
-                return None;
-            }
-
-            builder.is_rename(true)
-        } else {
-            // If it is non-renaming patch, we must have at least one filename
-            if !has_old_filename && !has_new_filename {
-                return None;
-            }
-
-            builder
-        };
-
-        // Move out the filenames
-        let old_filename = match self.old_filename {
-            Some(Filename::Real(old_filename)) => Some(old_filename),
-            _ => None,
-        };
-        let new_filename = match self.new_filename {
-            Some(Filename::Real(new_filename)) => Some(new_filename),
-            _ => None,
-        };
-
-        let builder = builder
-            .old_filename(old_filename)
-            .new_filename(new_filename)
-
-            // Set the permissions
-            .old_permissions(self.old_permissions)
-            .new_permissions(self.new_permissions)
-
-            // Set file hashes
-            .old_hash(self.old_hash)
-            .new_hash(self.new_hash)
-
-            // Set the hunks
-            .hunks(hunks);
-
-        // Build
-        Some(builder.build().unwrap()) // NOTE(unwrap): It would be our bug if we didn't provide all necessary values.
-    }
-
-    /// This function will return `None` if some necessary metadata is missing
-    pub fn build_hunkless_filepatch(self) -> Option<FilePatch<'a>> {
-        self.build_filepatch(HunksVec::new())
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn test_parse_filepatch() {
@@ -2175,54 +2223,6 @@ new mode 100755
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
     assert_eq!(file_patch.new_permissions(), Some(&Permissions::from_mode(0o100755)));
     assert_eq!(file_patch.hunks.len(), 0);
-}
-
-pub fn parse_patch(bytes: &[u8], strip: usize) -> Result<Patch<'_>, ParseError> {
-    let mut parser = InputParser::new(bytes);
-
-    let mut wants_header = true;
-    let mut header = &bytes[..0];
-    let mut file_patches = Vec::<FilePatch>::new();
-
-    loop {
-        // Parse one filepatch at time. If it is the first one, ask it to give us its header as well.
-        let (filepatch_header, mut filepatch) = match parser.take_filepatch(wants_header) {
-            // We got one
-            Ok(header_and_filepatch) => header_and_filepatch,
-
-            // No more filepatches...
-            Err(NoMatch) => break,
-
-            // Actual error
-            Err(err) => {
-                return Err(ParseError::from(err));
-            }
-        };
-
-	// Complain if file type changes
-	if let (Some(old_permissions), Some(new_permissions)) = (filepatch.old_permissions(), filepatch.new_permissions()) {
-	    let old_mode = old_permissions.mode();
-	    let new_mode = new_permissions.mode();
-	    if (old_mode ^ new_mode) & 0o170000 != 0 {
-		return Err(ParseError::BadModeChange(old_mode, new_mode));
-	    }
-	}
-
-        if wants_header {
-            // We take header from the first FilePatch and then we don't want any more
-            header = filepatch_header;
-            wants_header = false;
-        }
-
-        filepatch.strip(strip);
-        file_patches.push(filepatch);
-    }
-
-    Ok(Patch {
-        header,
-        file_patches,
-        warnings: parser.warnings,
-    })
 }
 
 #[cfg(test)]
