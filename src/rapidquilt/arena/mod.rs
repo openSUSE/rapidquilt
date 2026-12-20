@@ -16,11 +16,11 @@ pub use self::mmap_arena::MmapArena;
 pub trait Arena: Sync {
     /// Load the file and return byte slice of its complete content. The slice
     /// is valid as long as this object is alive. (Same lifetimes.)
-    fn load_file<'a>(&'a self, path: &Path) -> Result<&'a [u8], io::Error>;
+    fn load_file(&self, path: &Path) -> Result<&[u8], io::Error>;
 
     /// Read a symbolic link and return byte slice of its value. The slice is
     /// valid as long as this object is alive. (Same lifetimes.)
-    fn load_symlink<'a>(&'a self, path: &Path) -> Result<&'a [u8], io::Error>;
+    fn load_symlink(&self, path: &Path) -> Result<&[u8], io::Error>;
 
     /// Get statistics
     fn stats(&self) -> Stats;

@@ -48,7 +48,7 @@ impl MmapArena {
 impl Arena for MmapArena {
     /// Load the file and return byte slice of its complete content. The slice
     /// is valid as long as this object is alive. (Same lifetimes.)
-    fn load_file<'a>(&'a self, path: &Path) -> Result<&'a [u8], io::Error> {
+    fn load_file(&self, path: &Path) -> Result<&[u8], io::Error> {
         let file = File::open(path)?;
         let size = file.metadata()?.len() as usize;
         let fd = file.as_raw_fd();
@@ -77,7 +77,7 @@ impl Arena for MmapArena {
         self.contents.lock().unwrap().push(Content::Mapped(mapping)); // NOTE(unwrap): If the lock is poisoned, some other thread panicked. We may as well.
 
         let slice = unsafe {
-            std::slice::from_raw_parts::<'a>(start as *const u8, size)
+            std::slice::from_raw_parts(start as *const u8, size)
         };
 
         Ok(slice)
@@ -85,7 +85,7 @@ impl Arena for MmapArena {
 
     /// Read a symbolic link and return byte slice of its value. The slice is
     /// valid as long as this object is alive. (Same lifetimes.)
-    fn load_symlink<'a>(&'a self, path: &Path) -> Result<&'a [u8], io::Error> {
+    fn load_symlink(&self, path: &Path) -> Result<&[u8], io::Error> {
         let data = path.read_link()?.into_os_string().into_encoded_bytes().into_boxed_slice();
 
         // SAFETY: We guarantee to the compiler that we will hold the content
