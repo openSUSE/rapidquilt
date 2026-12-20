@@ -1185,9 +1185,8 @@ fn test_parse_c_string() {
 
     macro_rules! assert_bad_sequence {
         ($input:expr, $sequence:expr) => {
-            assert_eq!(parse_c_string($input)
-                       .map_err(|err| ParseError::from(err)),
-                       Err(ParseError::BadSequence($sequence.to_string())));
+            assert_parse_error!(take_c_string, $input,
+                                ParseError::BadSequence($sequence.to_string()));
         }
     }
 
@@ -1216,11 +1215,11 @@ fn test_parse_c_string() {
 
     // Unterminated strings
     let text = b"\"Sudden newline\n";
-    assert_eq!(parse_c_string(text),
-               Err(ErrorBuilder::UnexpectedEndOfLine(text)));
+    assert_parse_error!(take_c_string, text,
+                        ParseError::UnexpectedEndOfLine("\"Sudden newline".to_string()));
 
-    assert_eq!(parse_c_string(b"\"End of file"),
-               Err(ErrorBuilder::UnexpectedEndOfFile));
+    assert_parse_error!(take_c_string, b"\"End of file",
+                        ParseError::UnexpectedEndOfFile);
 
     // Unquoted string
     assert_eq!(parse_c_string(b"no quote at the beginning"),
