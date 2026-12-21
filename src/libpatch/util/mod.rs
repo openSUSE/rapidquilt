@@ -2,6 +2,7 @@
 
 pub mod base85;
 pub mod byte_arena;
+pub mod git_delta;
 
 mod git_hash;
 mod lines_with_endings;
