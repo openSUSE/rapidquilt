@@ -34,6 +34,7 @@ use sha2::Sha256;
 use crate::analysis::{Analysis, AnalysisSet, Note};
 use crate::modified_file::ModifiedFile;
 use crate::util::GitBlobHash;
+use crate::util::split_lines_with_endings;
 
 pub mod unified;
 
@@ -886,8 +887,8 @@ impl<'a> FilePatch<'a> {
     fn apply_git_binary(&self,
                         params: &FilePatchApplyParams,
                         modified_file: &mut ModifiedFile<'a>,
-                        forward: &GitBinaryHunk,
-                        reverse: &Option<GitBinaryHunk>)
+                        forward: &GitBinaryHunk<'a>,
+                        reverse: &Option<GitBinaryHunk<'a>>)
                         -> FilePatchApplyReport<'a>
     {
         let content = self.prepare_git_binary(params, modified_file, forward, reverse);
@@ -899,7 +900,11 @@ impl<'a> FilePatch<'a> {
         };
 
         self.pre_commit(params, &mut report, modified_file);
-        // TODO: Commit the hunk here
+        if let ContentApplyReport::GitBinary {
+            report: HunkApplyReport::AppliedGitBinary { ref mut previous_content }
+        } = report.content {
+            std::mem::swap(&mut modified_file.content, previous_content)
+        }
         self.commit_deleted(modified_file, params.direction);
         self.post_commit(params, &report, modified_file);
 
@@ -910,8 +915,8 @@ impl<'a> FilePatch<'a> {
     fn prepare_git_binary(&self,
                           params: &FilePatchApplyParams,
                           modified_file: &mut ModifiedFile,
-                          forward: &GitBinaryHunk,
-                          reverse: &Option<GitBinaryHunk>)
+                          forward: &GitBinaryHunk<'a>,
+                          reverse: &Option<GitBinaryHunk<'a>>)
                           -> ContentApplyReport<'a>
     {
         fn check_hash<T>(blob: &T, expect: &[u8]) -> bool
@@ -954,7 +959,12 @@ impl<'a> FilePatch<'a> {
             return ContentApplyReport::git_binary_failure(HunkApplyFailureReason::BadGitHash);
         }
 
-        todo!("apply GIT binary patches")
+        // Abuse previous_content to pass new content to the commit stage
+        ContentApplyReport::GitBinary {
+            report: HunkApplyReport::AppliedGitBinary {
+                previous_content: split_lines_with_endings(data).collect(),
+            }
+        }
     }
 
     /// Rollback the application (or the revertion - based on direction) of this patch from the `modified_file`
@@ -984,7 +994,7 @@ impl<'a> FilePatch<'a> {
                     panic!("FilePatchApplyReport does not match FilePatch");
                 };
                 if let HunkApplyReport::AppliedGitBinary{ previous_content } = report {
-                    todo!("rollback GIT binary patches");
+                    modified_file.content = previous_content.clone();
                 }
             }
         }
