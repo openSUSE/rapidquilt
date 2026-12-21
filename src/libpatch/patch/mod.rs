@@ -34,6 +34,7 @@ use sha2::Sha256;
 use crate::analysis::{Analysis, AnalysisSet, Note};
 use crate::modified_file::ModifiedFile;
 use crate::util::GitBlobHash;
+use crate::util::byte_arena::ByteArena;
 use crate::util::split_lines_with_endings;
 
 pub mod unified;
@@ -389,7 +390,8 @@ impl HunkApplyReport<'_> {
 }
 
 // Parameters for applying a FilePatch
-struct FilePatchApplyParams<'patch> {
+struct FilePatchApplyParams<'patch, 'arena> {
+    byte_arena: &'arena ByteArena,
     direction: PatchDirection,
     max_fuzz: usize,
     analyses: &'patch AnalysisSet,
@@ -709,6 +711,7 @@ impl<'a> FilePatch<'a> {
     /// Apply (or revert - based on `direction`) this patch to the `modified_file` using the given `max_fuzz`.
     pub fn apply(&self,
                  modified_file: &mut ModifiedFile<'a>,
+                 byte_arena: &'a ByteArena,
                  direction: PatchDirection,
                  max_fuzz: usize,
                  analyses: &AnalysisSet,
@@ -716,6 +719,7 @@ impl<'a> FilePatch<'a> {
                  -> FilePatchApplyReport<'a>
     {
         let params = FilePatchApplyParams {
+            byte_arena,
             direction,
             max_fuzz,
             analyses,
@@ -885,7 +889,7 @@ impl<'a> FilePatch<'a> {
     }
 
     fn apply_git_binary(&self,
-                        params: &FilePatchApplyParams,
+                        params: &FilePatchApplyParams<'_, 'a>,
                         modified_file: &mut ModifiedFile<'a>,
                         forward: &GitBinaryHunk<'a>,
                         reverse: &Option<GitBinaryHunk<'a>>)
@@ -913,7 +917,7 @@ impl<'a> FilePatch<'a> {
 
     /// Prepare this GIT binary hunk for commit.
     fn prepare_git_binary(&self,
-                          params: &FilePatchApplyParams,
+                          params: &FilePatchApplyParams<'_, 'a>,
                           modified_file: &mut ModifiedFile,
                           forward: &GitBinaryHunk<'a>,
                           reverse: &Option<GitBinaryHunk<'a>>)

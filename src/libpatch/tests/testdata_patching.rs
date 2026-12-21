@@ -60,7 +60,7 @@ fn all_files() -> Result<()> {
         let mut modified_file = ModifiedFile::new(&file, true, None);
 
         // Patch it
-        let report = file_patch.apply(&mut modified_file, PatchDirection::Forward, fuzz, &AnalysisSet::default(), &fn_analysis_note_noop);
+        let report = file_patch.apply(&mut modified_file, &arena, PatchDirection::Forward, fuzz, &AnalysisSet::default(), &fn_analysis_note_noop);
 
         // Check if it failed when shouldn't or succeeded when it was expected to fail
         let error_file = path.with_extension("error");

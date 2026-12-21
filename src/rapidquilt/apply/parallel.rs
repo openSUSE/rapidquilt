@@ -157,6 +157,7 @@ impl<T: Hash + Eq> FilenameDistributor<T> {
 fn apply_worker<'arena, 'config>(
     config: &'config ApplyConfig,
     arena: &'arena dyn Arena,
+    byte_arena: &'arena ByteArena,
     thread_file_patches: Vec<(usize, FilePatch<'arena>)>,
     earliest_broken_patch_index: &AtomicUsize,
     analyses: &AnalysisSet)
@@ -185,6 +186,7 @@ fn apply_worker<'arena, 'config>(
         match state.apply_one_file_patch(index,
                                          text_file_patch,
                                          arena,
+                                         byte_arena,
                                          analyses,
                                          &fn_analysis_note) {
             Ok(false) => {
@@ -233,6 +235,7 @@ struct WorkerReport {
 fn save_files_worker(
     config: &ApplyConfig,
     shared: &SharedState,
+    byte_arena: &ByteArena,
     mut state: AppliedState,
     final_patch: usize)
     -> Result<WorkerReport>
@@ -252,7 +255,7 @@ fn save_files_worker(
 
     // Analyze failure, in case there was any
     let mut failure_analysis = String::new();
-    analyze_patch_failure(config.verbosity, final_patch, &state.applied_patches, &state.modified_files, &mut failure_analysis)?;
+    analyze_patch_failure(config.verbosity, final_patch, &state.applied_patches, &state.modified_files, byte_arena, &mut failure_analysis)?;
 
     // If this is not dry-run, save all the results
     if !config.dry_run {
@@ -398,6 +401,7 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, byte_arena: &ByteA
             let result = apply_worker(
                 config,
                 arena,
+                byte_arena,
                 thread_file_patches,
                 earliest_broken_patch_index,
                 analyses);
@@ -434,6 +438,7 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, byte_arena: &ByteA
             let result = save_files_worker(
                 config,
                 shared,
+                byte_arena,
                 state,
                 final_patch);
 

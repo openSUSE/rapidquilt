@@ -58,6 +58,7 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, byte_arena: &ByteA
             if !state.apply_one_file_patch(index,
                                            text_file_patch,
                                            arena,
+                                           byte_arena,
                                            analyses,
                                            &fn_analysis_note)?
             {
@@ -67,7 +68,7 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, byte_arena: &ByteA
 
         if any_report_failed {
             // Analyze failure, in case there was any
-            analyze_patch_failure(config.verbosity, index, &state.applied_patches, &state.modified_files, &mut failure_analysis)?;
+            analyze_patch_failure(config.verbosity, index, &state.applied_patches, &state.modified_files, byte_arena, &mut failure_analysis)?;
 
             if !config.dry_run {
                 state.rollback_and_save_rej_files(index)?;
