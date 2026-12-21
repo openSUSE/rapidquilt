@@ -1,5 +1,7 @@
 # Unreleased changes
 
+* Support for GIT binary patches.
+
 # Version 0.7.1
 
 * Switch to tikv-jemallocator (fixes #44).

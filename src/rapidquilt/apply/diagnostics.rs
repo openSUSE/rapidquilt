@@ -167,6 +167,9 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
 
                             HunkApplyFailureReason::BadGitHash =>
                                 Some("Object hash in the index line missing, invalid length, or does not match data."),
+
+                            HunkApplyFailureReason::BadGitDelta =>
+                                Some("Invalid data in a delta-encoded GIT binary patch."),
                         };
 
                         if let Some(reason_str) = reason_str {

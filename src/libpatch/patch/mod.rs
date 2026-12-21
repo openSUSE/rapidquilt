@@ -34,6 +34,7 @@ use sha2::Sha256;
 use crate::analysis::{Analysis, AnalysisSet, Note};
 use crate::modified_file::ModifiedFile;
 use crate::util::GitBlobHash;
+use crate::util::git_delta::GitDelta;
 use crate::util::byte_arena::ByteArena;
 use crate::util::split_lines_with_endings;
 
@@ -252,6 +253,7 @@ pub enum HunkApplyFailureReason {
     MisorderedHunks,
     MissingGitBinaryReverseHunk,
     BadGitHash,
+    BadGitDelta,
 }
 
 /// The result of applying a `Hunk`.
@@ -953,8 +955,18 @@ impl<'a> FilePatch<'a> {
             GitBinaryMethod::GitBinaryLiteral =>
                 hunk.payload,
 
-            _ =>
-                todo!("process delta GIT binary hunks"),
+            _ => {
+                let Ok(delta) = GitDelta::new(hunk.payload) else {
+                    return ContentApplyReport::git_binary_failure(HunkApplyFailureReason::BadGitDelta);
+                };
+                let data = params.byte_arena.alloc_bytes(delta.target_size());
+                let mut preimage = Vec::new();
+                if modified_file.write_to(&mut preimage).is_err() ||
+                    delta.apply_into_slice(preimage.as_slice(), data).is_err() {
+                    return ContentApplyReport::git_binary_failure(HunkApplyFailureReason::BadGitDelta);
+                }
+                data
+            }
         };
 
         // Check preimage and postimage hashes
