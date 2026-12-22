@@ -16,7 +16,11 @@ use crate::apply::diagnostics::*;
 use crate::arena::Arena;
 
 use libpatch::analysis::{AnalysisSet, Note};
-use libpatch::patch::FilePatch;
+use libpatch::patch::{
+    FilePatch,
+    FilePatchApplyParams,
+    PatchDirection,
+};
 use libpatch::patch::unified::parser::parse_patch;
 use libpatch::ByteArena;
 
@@ -55,12 +59,17 @@ pub fn apply_patches(config: &ApplyConfig, arena: &dyn Arena, byte_arena: &ByteA
                 let _ = print_analysis_note(&series_patch.filename, note, file_patch);
             };
 
+            let params = FilePatchApplyParams {
+                byte_arena,
+                direction: PatchDirection::Forward,
+                max_fuzz: config.fuzz,
+                analyses,
+                fn_analysis_note: &fn_analysis_note,
+            };
             if !state.apply_one_file_patch(index,
                                            text_file_patch,
                                            arena,
-                                           byte_arena,
-                                           analyses,
-                                           &fn_analysis_note)?
+                                           &params)?
             {
                 any_report_failed = true;
             }

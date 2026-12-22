@@ -15,10 +15,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use seahash::SeaHasher;
 
-use libpatch::analysis::{AnalysisSet, Note};
-use libpatch::ByteArena;
 use libpatch::modified_file::ModifiedFile;
-use libpatch::patch::{FilePatchApplyReport, PatchDirection, FilePatch, Patch};
+use libpatch::patch::{
+    FilePatch,
+    FilePatchApplyParams,
+    FilePatchApplyReport,
+    PatchDirection,
+    Patch
+};
 use libpatch::patch::unified::writer::PatchRejWriter;
 
 use crate::apply::*;
@@ -487,9 +491,7 @@ impl<'arena, 'config> AppliedState<'arena, 'config> {
         index: usize,
         file_patch: FilePatch<'arena>,
         arena: &'arena dyn Arena,
-	byte_arena: &'arena ByteArena,
-        analyses: &AnalysisSet,
-        fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
+	params: &FilePatchApplyParams<'_, 'arena>)
         -> Result<bool>
     {
         let config = self.config;
@@ -564,14 +566,13 @@ impl<'arena, 'config> AppliedState<'arena, 'config> {
             (file, target_filename.clone())
         };
 
-        let direction = if patch.reverse {
-            PatchDirection::Revert
-        } else {
-            PatchDirection::Forward
-        };
+	let mut params = params.clone();
+	if patch.reverse {
+            params.direction = params.direction.opposite();
+        }
 
         // Apply the `FilePatch` on it.
-        let report = file_patch.apply(file, byte_arena, direction, config.fuzz, analyses, fn_analysis_note);
+        let report = file_patch.apply(file, &params);
 
         let report_ok = report.ok();
 

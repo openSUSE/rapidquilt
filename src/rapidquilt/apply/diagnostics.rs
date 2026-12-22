@@ -22,6 +22,8 @@ use libpatch::modified_file::ModifiedFile;
 
 use libpatch::patch::{
     FilePatch,
+    FilePatchApplyParams,
+    FilePatchApplyReport,
     TextHunk,
     HunkApplyFailureReason,
     HunkApplyReport,
@@ -29,7 +31,6 @@ use libpatch::patch::{
     PatchDirection
 };
 use libpatch::patch::unified::writer::PatchHeaderWriter;
-use libpatch::patch::FilePatchApplyReport;
 
 use crate::apply::common::*;
 use crate::apply::{Verbosity, prefix_hint, prefix_warning};
@@ -42,13 +43,22 @@ pub fn test_apply_with_fuzzes<H: BuildHasher>(
     byte_arena: &ByteArena)
     -> Option<usize>
 {
+    // Default parameters
+    let mut params = FilePatchApplyParams {
+        byte_arena,
+        direction: PatchDirection::Forward,
+        max_fuzz: 0,
+        analyses: &AnalysisSet::default(),
+        fn_analysis_note: &fn_analysis_note_noop,
+    };
+
     let file = modified_files.get(&patch_status.final_filename).unwrap(); // NOTE(unwrap): It must be there, otherwise we got bad modified_files, which would be bug.
 
     // Make our own copy for experiments
     let mut file = file.clone();
 
     // Rollback the failed application
-    patch_status.file_patch.rollback(&mut file, PatchDirection::Forward, &patch_status.report);
+    patch_status.file_patch.rollback(&mut file, params.direction, &patch_status.report);
 
     let current_fuzz = patch_status.report.max_fuzz();
     let max_fuzz = patch_status.file_patch.max_useable_fuzz();
@@ -61,7 +71,8 @@ pub fn test_apply_with_fuzzes<H: BuildHasher>(
         // Make another copy for test application
         let mut file = file.clone();
 
-        let report = patch_status.file_patch.apply(&mut file, byte_arena, PatchDirection::Forward, fuzz, &AnalysisSet::default(), &fn_analysis_note_noop);
+        params.max_fuzz = fuzz;
+        let report = patch_status.file_patch.apply(&mut file, &params);
 
         if report.ok() {
             return Some(fuzz);
@@ -78,6 +89,15 @@ pub fn test_apply_after_reverting_other<H: BuildHasher>(
     byte_arena: &ByteArena)
     -> bool
 {
+    // Default parameters
+    let mut params = FilePatchApplyParams {
+        byte_arena,
+        direction: PatchDirection::Revert,
+        max_fuzz: suspect_patch_status.report.max_fuzz(),
+        analyses: &AnalysisSet::default(),
+        fn_analysis_note: &fn_analysis_note_noop,
+    };
+
     let file = modified_files.get(&failed_patch_status.final_filename).unwrap(); // NOTE(unwrap): It must be there, otherwise we got bad modified_files, which would be bug.
 
     // Make our own copy for experiments
@@ -87,14 +107,16 @@ pub fn test_apply_after_reverting_other<H: BuildHasher>(
     failed_patch_status.file_patch.rollback(&mut file, PatchDirection::Forward, &failed_patch_status.report);
 
     // Revert the suspect
-    let revert_report = suspect_patch_status.file_patch.apply(&mut file, byte_arena, PatchDirection::Revert, suspect_patch_status.report.max_fuzz(), &AnalysisSet::default(), &fn_analysis_note_noop);
+    let revert_report = suspect_patch_status.file_patch.apply(&mut file, &params);
     if revert_report.failed() {
         // If we couldn't even revert the suspect, we can't test anything
         return false;
     }
 
     // Try to apply our failed patch again
-    let apply_report = failed_patch_status.file_patch.apply(&mut file, byte_arena, PatchDirection::Forward, failed_patch_status.report.max_fuzz(), &AnalysisSet::default(), &fn_analysis_note_noop);
+    params.direction = PatchDirection::Forward;
+    params.max_fuzz = failed_patch_status.report.max_fuzz();
+    let apply_report = failed_patch_status.file_patch.apply(&mut file, &params);
 
     // Report whether it would apply ok now
     apply_report.ok()

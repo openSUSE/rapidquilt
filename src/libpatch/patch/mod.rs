@@ -391,15 +391,6 @@ impl HunkApplyReport<'_> {
     }
 }
 
-// Parameters for applying a FilePatch
-struct FilePatchApplyParams<'patch, 'arena> {
-    byte_arena: &'arena ByteArena,
-    direction: PatchDirection,
-    max_fuzz: usize,
-    analyses: &'patch AnalysisSet,
-    fn_analysis_note: &'patch dyn Fn(&dyn Note, &FilePatch),
-}
-
 /// The result of patching file content
 #[derive(Debug)]
 pub enum ContentApplyReport<'arena> {
@@ -537,6 +528,16 @@ impl<'a> Default for PatchContent<'a> {
             hunks: HunksVec::default(),
         }
     }
+}
+
+// Parameters for applying a FilePatch
+#[derive(Clone)]
+pub struct FilePatchApplyParams<'patch, 'arena> {
+    pub byte_arena: &'arena ByteArena,
+    pub direction: PatchDirection,
+    pub max_fuzz: usize,
+    pub analyses: &'patch AnalysisSet,
+    pub fn_analysis_note: &'patch dyn Fn(&dyn Note, &FilePatch),
 }
 
 /// This represents all changes done to single file.
@@ -713,35 +714,23 @@ impl<'a> FilePatch<'a> {
     /// Apply (or revert - based on `direction`) this patch to the `modified_file` using the given `max_fuzz`.
     pub fn apply(&self,
                  modified_file: &mut ModifiedFile<'a>,
-                 byte_arena: &'a ByteArena,
-                 direction: PatchDirection,
-                 max_fuzz: usize,
-                 analyses: &AnalysisSet,
-                 fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
+                 params: &FilePatchApplyParams<'_, 'a>)
                  -> FilePatchApplyReport<'a>
     {
-        let params = FilePatchApplyParams {
-            byte_arena,
-            direction,
-            max_fuzz,
-            analyses,
-            fn_analysis_note,
-        };
-
         // Call a type-specific function
         match &self.content {
             PatchContent::Text{ hunks } =>
-                self.apply_text(&params, modified_file, hunks),
+                self.apply_text(modified_file, params, hunks),
 
             PatchContent::GitBinary{ forward, reverse } =>
-                self.apply_git_binary(&params, modified_file, forward, reverse),
+                self.apply_git_binary(modified_file, params, forward, reverse),
         }
     }
 
     /// Apply this text patch on the file.
     fn apply_text(&self,
-                  params: &FilePatchApplyParams,
                   modified_file: &mut ModifiedFile<'a>,
+                  params: &FilePatchApplyParams,
                   hunks: &HunksVec<'a>)
                   -> FilePatchApplyReport<'a>
     {
@@ -750,13 +739,13 @@ impl<'a> FilePatch<'a> {
         // Call the appropriate specialized function
         let content = match kind {
             FilePatchKind::Modify =>
-                self.apply_modify(params, modified_file, hunks),
+                self.apply_modify(modified_file, params, hunks),
 
             FilePatchKind::Create =>
-                self.apply_create(params, modified_file, hunks),
+                self.apply_create(modified_file, params, hunks),
 
             FilePatchKind::Delete =>
-                self.apply_delete(params, modified_file, hunks),
+                self.apply_delete(modified_file, params, hunks),
         };
 
         let mut report = FilePatchApplyReport {
@@ -782,8 +771,8 @@ impl<'a> FilePatch<'a> {
 
     /// Apply this `FilePatchKind::Create` patch on the file.
     fn apply_create(&self,
-                    _params: &FilePatchApplyParams,
                     modified_file: &ModifiedFile,
+                    _params: &FilePatchApplyParams,
                     hunks: &[TextHunk])
                     -> ContentApplyReport<'a>
     {
@@ -799,8 +788,8 @@ impl<'a> FilePatch<'a> {
 
     /// Apply this `FilePatchKind::Delete` patch on the file.
     fn apply_delete(&self,
-                    params: &FilePatchApplyParams,
                     modified_file: &ModifiedFile,
+                    params: &FilePatchApplyParams,
                     hunks: &[TextHunk])
                     -> ContentApplyReport<'a>
     {
@@ -821,8 +810,8 @@ impl<'a> FilePatch<'a> {
 
     /// Apply this `FilePatchKind::Modify` patch on the file.
     fn apply_modify(&self,
-                    params: &FilePatchApplyParams,
                     modified_file: &ModifiedFile<'a>,
+                    params: &FilePatchApplyParams,
                     hunks: &[TextHunk])
                     -> ContentApplyReport<'a>
     {
@@ -891,13 +880,13 @@ impl<'a> FilePatch<'a> {
     }
 
     fn apply_git_binary(&self,
-                        params: &FilePatchApplyParams<'_, 'a>,
                         modified_file: &mut ModifiedFile<'a>,
+                        params: &FilePatchApplyParams<'_, 'a>,
                         forward: &GitBinaryHunk<'a>,
                         reverse: &Option<GitBinaryHunk<'a>>)
                         -> FilePatchApplyReport<'a>
     {
-        let content = self.prepare_git_binary(params, modified_file, forward, reverse);
+        let content = self.prepare_git_binary(modified_file, params, forward, reverse);
         let mut report = FilePatchApplyReport {
             content,
             direction: params.direction,
@@ -919,8 +908,8 @@ impl<'a> FilePatch<'a> {
 
     /// Prepare this GIT binary hunk for commit.
     fn prepare_git_binary(&self,
-                          params: &FilePatchApplyParams<'_, 'a>,
                           modified_file: &mut ModifiedFile,
+                          params: &FilePatchApplyParams<'_, 'a>,
                           forward: &GitBinaryHunk<'a>,
                           reverse: &Option<GitBinaryHunk<'a>>)
                           -> ContentApplyReport<'a>
