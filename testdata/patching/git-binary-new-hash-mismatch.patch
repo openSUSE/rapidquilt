@@ -1,0 +1,22 @@
+From 13b33df57b9f8d5c3e4402903c33846842e2704d Tue Dec 1 00:00:00 2001
+From: Petr Tesarik <ptesarik@suse.com>
+Date: Tue, 1 Dec 2026 11:35:38 +0100
+Subject: Hash mismatch on new content
+
+The hash for the new content is incorrect.
+
+---
+ binary.in | Bin 14 -> 16 bytes
+ 1 file changed, 0 insertions(+), 0 deletions(-)
+
+diff --git binary.in git-binary-new-hash-mismatch.out
+index af5626b4a114abcb82d63db7c8082c3c4756e51b..badbadbadbadbadbadbadbadbadbadbadbadbad1 100644
+GIT binary patch
+literal 16
+Xc${<3&reCJOw~~+&o9bJQRD&uF|7q@
+
+literal 14
+Vc%1V{&B@8vQ7F$Z%1Ke=0stiP1e5>(
+
+-- 
+2.56.1

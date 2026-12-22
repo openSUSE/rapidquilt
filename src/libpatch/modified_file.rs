@@ -3,7 +3,13 @@
 use std::fs::Permissions;
 use std::io::{self, BufWriter, Write};
 
-use crate::util::split_lines_with_endings;
+use crate::util::{
+    split_lines_with_endings,
+    GitBlobHash,
+    git_hash_prefix,
+};
+
+use digest::{Digest, Output};
 
 
 /// This represents a file that have been modified by some patches.
@@ -112,4 +118,39 @@ impl<'arena> ModifiedFile<'arena> {
 
         writer.flush()
     }
+}
+
+impl GitBlobHash for ModifiedFile<'_> {
+    fn git_hash<D: Digest>(&self) -> Output::<D> {
+        let mut hasher = D::new();
+        let len: usize = self.content.iter().map(|line| line.len()).sum();
+        git_hash_prefix(&mut hasher, len);
+        for line in &self.content {
+            hasher.update(line);
+        }
+        hasher.finalize()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn test_git_hash() {
+    use sha1::Sha1;
+    use sha2::Sha256;
+
+    let file = ModifiedFile::new(b"lorem ipsum\n", true, None);
+
+    // lorem ipsum SHA1 hash
+    let expect_hash: Output<Sha1> = [
+        0x01, 0xa5, 0x9b, 0x01, 0x1a, 0x48, 0x66, 0x0b, 0xb3, 0x82,
+        0x8e, 0xc7, 0x2b, 0x2b, 0x08, 0x99, 0x0b, 0x8c, 0xf5, 0x6b,
+    ].into();
+    assert_eq!(file.git_hash::<Sha1>(), expect_hash);
+
+    // lorem ipsum SHA256 hash
+    let expect_hash: Output<Sha256> = [
+        0x82, 0x32, 0x79, 0x4a, 0xff, 0xd7, 0x62, 0xba, 0xff, 0x98, 0x97, 0xc1, 0xb0, 0x62, 0xb0, 0x25,
+        0x6e, 0x28, 0x59, 0xd0, 0x39, 0x73, 0x19, 0x49, 0xf5, 0x0a, 0x48, 0xf1, 0x10, 0x1f, 0xc7, 0x2f,
+    ].into();
+    assert_eq!(file.git_hash::<Sha256>(), expect_hash);
 }

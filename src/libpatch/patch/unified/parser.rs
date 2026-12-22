@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::vec::Vec;
 
+use inflate;
 use thiserror::Error;
 
 use crate::patch::*;
 use crate::patch::unified::*;
+use crate::util::base85;
+use crate::util::byte_arena::ByteArena;
 
 
 #[derive(Debug, PartialEq)]
@@ -27,6 +30,9 @@ enum ErrorBuilder<'a> {
     BadMode(&'a [u8]),
     BadSequence(&'a [u8]),
     BadHash(&'a [u8]),
+    BadCompression(&'a [u8], String),
+    BadGitBinaryEncoding(&'a [u8], base85::DecodeError),
+    BadGitBinaryLength(&'a [u8]),
 }
 
 use ErrorBuilder::*;
@@ -100,6 +106,15 @@ pub enum ParseError {
 
     #[error("Invalid object hash: \"{0}\"")]
     BadHash(String),
+
+    #[error("Invalid compressed data ({1}): \"{1}\"")]
+    BadCompression(String, String),
+
+    #[error("Invalid GIT binary patch encoding: \"{0}\"")]
+    BadGitBinaryEncoding(String, #[source] base85::DecodeError),
+
+    #[error("Decompressed length does not match header: {0}")]
+    BadGitBinaryLength(String),
 }
 
 impl From<ErrorBuilder<'_>> for ParseError {
@@ -140,6 +155,15 @@ impl From<ErrorBuilder<'_>> for ParseError {
 
             BadHash(input) =>
                 Self::BadHash(error_word(input)),
+
+            BadCompression(input, desc) =>
+                Self::BadCompression(error_line(input), desc),
+
+            BadGitBinaryEncoding(input, source) =>
+                Self::BadGitBinaryEncoding(error_line(input), source),
+
+            BadGitBinaryLength(input) =>
+                Self::BadGitBinaryLength(error_line(input)),
         }
     }
 }
@@ -244,73 +268,19 @@ enum HunkLineType {
     Context,
 }
 
-#[cfg(test)]
-macro_rules! assert_parsed {
-    ( $parse_func:ident, $input:expr, $result:expr ) => {
-        assert_parsed!($parse_func, $input, $result, b"")
-    };
-    ( $parse_func:ident, $input:expr, $result:expr, $remain:expr ) => {
-        {
-            let ret = $parse_func($input.as_ref());
-            let remain = ret.as_ref().map(|tuple| tuple.0);
-            let result = ret.as_ref().map(|tuple| &tuple.1);
-            assert_eq!(result, Ok(&$result), "parse result mismatch");
-            assert_eq!(remain, Ok(&$remain[..]), "parse remainder mismatch");
-        }
-    };
-}
-
-#[cfg(test)]
-macro_rules! assert_garbage {
-    ( $parse_func:ident, $input:expr) => {
-	assert_parsed!($parse_func, $input, Garbage($input))
-    };
-}
-
-#[cfg(test)]
-macro_rules! assert_parse_error {
-    ( $parse_func:ident, $input:expr, $error:expr ) => {
-        {
-            let ret = $parse_func($input);
-            match ret {
-                Err(error) => {
-                    assert_eq!(ParseError::from(error), $error);
-                }
-
-                _ => {
-                    panic!("Parsing {:?}, got unexpected return: {:?}", $input, ret);
-                }
-            }
-        }
-    };
-}
-
-#[cfg(test)]
-macro_rules! assert_lines_eq {
-    ( $input:expr, $lines:expr ) => {
-        {
-            for (line, expect) in $input.split(|&c| c == b'\n').zip($lines) {
-                assert_eq!(line, expect.as_bytes());
-            }
-        }
-    };
-}
-
-/// Shortcut to make slice from byte string literal
-#[cfg(test)]
-macro_rules! s { ( $byte_string:expr ) => { &$byte_string[..] } }
-
 struct InputParser<'a> {
     input: &'a [u8],
     pos: usize,
+    arena: &'a ByteArena,
     warnings: Vec<String>,
 }
 
 impl<'a> InputParser<'a> {
-    pub fn new(input: &'a [u8]) -> Self {
+    pub fn new(input: &'a [u8], arena: &'a ByteArena) -> Self {
         Self {
             input,
             pos: 0,
+            arena,
 	    warnings: vec![],
         }
     }
@@ -857,6 +827,87 @@ impl<'a> InputParser<'a> {
         }
     }
 
+    pub fn take_binary_hunk_header(&mut self) -> Result<GitBinaryHunkHeader, ErrorBuilder<'a>> {
+        let method = if self.strip_prefix(b"literal ").is_some() {
+            GitBinaryMethod::GitBinaryLiteral
+        } else if self.strip_prefix(b"delta ").is_some() {
+            GitBinaryMethod::GitBinaryDelta
+        } else {
+            return Err(match self.peek_byte() {
+                Some(b'\n') => UnexpectedEndOfLine(self.remain()),
+                Some(_) => UnsupportedMetadata(self.remain()),
+                None => UnexpectedEndOfFile,
+            });
+        };
+
+        let length = self.take_number_usize()?;
+
+        self.take_line_incl()?;
+
+        Ok(GitBinaryHunkHeader {
+            method,
+            length
+        })
+    }
+
+    pub fn take_binary_hunk_body(&mut self, header: GitBinaryHunkHeader, hdrpos: usize)
+                                 -> Result<GitBinaryHunk<'a>, ErrorBuilder<'a>> {
+        let hdrloc = &self.input[hdrpos..];
+        let startpos = self.pos;
+        let mut decompressor = inflate::InflateStream::from_zlib();
+        let payload = self.arena.alloc_bytes(header.length);
+        let mut pos = 0;
+        while let Some(&c) = self.take_byte() {
+            if c == b'\n' {
+                break;
+            }
+            let errloc = &self.input[self.pos - 1..];
+
+            let bytelen = usize::from(
+                if c.is_ascii_uppercase() {
+                    c - b'A' + 1
+                } else if c.is_ascii_lowercase() {
+                    c - b'a' + 27
+                } else {
+                    return Err(BadLineInHunk(errloc));
+                }
+            );
+
+            let decoded = base85::decode(self.take_line_skip()?)
+                .map_err(|err| BadGitBinaryEncoding(errloc, err))?;
+            if decoded.len() < bytelen || decoded.len() - bytelen >= 4 {
+                return Err(BadLineInHunk(errloc));
+            }
+            let mut chunk = &decoded[..bytelen];
+            while !chunk.is_empty() {
+                let (consumed, decompressed) = decompressor.update(chunk)
+                    .map_err(|desc| BadCompression(errloc, desc))?;
+                let cnt = decompressed.len();
+                if pos + cnt > payload.len() {
+                    return Err(BadGitBinaryLength(hdrloc));
+                }
+                payload[pos..pos+cnt].copy_from_slice(decompressed);
+                pos += cnt;
+                chunk = &chunk[consumed..];
+            }
+            if pos < header.length {
+                return Err(BadGitBinaryLength(hdrloc));
+            }
+        }
+
+        Ok(GitBinaryHunk {
+            header,
+            payload,
+            encoded: &self.input[startpos..self.pos],
+        })
+    }
+
+    pub fn take_binary_hunk(&mut self) -> Result<GitBinaryHunk<'a>, ErrorBuilder<'a>> {
+        let hdrpos = self.pos;
+        let header = self.take_binary_hunk_header()?;
+        self.take_binary_hunk_body(header, hdrpos)
+    }
+
     pub fn take_filepatch(&mut self, want_header: bool)
         -> Result<(&'a [u8], FilePatch<'a>), ErrorBuilder<'a>>
     {
@@ -875,7 +926,8 @@ impl<'a> InputParser<'a> {
         let mut metadata = FilePatchMetadata::default();
 
         // First we read metadata lines or garbage and wait until we find a first hunk.
-        while !metadata.have_filename() || self.peek_hunk_header() == Err(NoMatch) {
+        while !metadata.have_filename() || (!metadata.binary &&
+                                            self.peek_hunk_header() == Err(NoMatch)) {
             let linestart = self.pos;
 
             let patch_line = match state {
@@ -975,7 +1027,7 @@ impl<'a> InputParser<'a> {
                 }
 
                 GitMetadata(GitBinaryPatch) => {
-                    return Err(UnsupportedMetadata(&self.input[linestart..]));
+                    metadata.binary = true;
                 }
 
                 GitMetadata(_) => {
@@ -987,583 +1039,28 @@ impl<'a> InputParser<'a> {
 
         // Read the hunks!
         let errloc = self.remain();
-        let hunks = self.take_hunks()?;
+        let content = if metadata.binary {
+            let forward = self.take_binary_hunk()?;
+            let hdrpos = self.pos;
+            let reverse = if let Ok(header) = self.take_binary_hunk_header() {
+                Some(self.take_binary_hunk_body(header, hdrpos)?)
+            } else {
+                self.rewind(hdrpos);
+                None
+            };
+            PatchContent::GitBinary{forward, reverse}
+        } else {
+            let hunks = self.take_hunks()?;
+            PatchContent::Text{ hunks }
+        };
 
         // We can make our filepatch
-        let filepatch = metadata.build_filepatch(hunks).ok_or(
+        let filepatch = metadata.build_filepatch(content).ok_or(
             MissingFilenameForHunk(errloc)
         )?;
 
         Ok((header, filepatch))
     }
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_oct3() {
-    fn parse_oct3(input: &[u8]) -> Result<(&[u8], u8), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_oct3().map(|result| (parser.remain(), result))
-    }
-
-    // Valid numbers
-    assert_parsed!(parse_oct3, b"123", 0o123);
-    assert_parsed!(parse_oct3, b"3456", 0o345, b"6");
-
-    // Various invalid sequences
-    assert_eq!(parse_oct3(b""), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"4"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"x"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"1"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"18"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"1x"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"12"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"128"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_oct3(b"12x"), Err(ErrorBuilder::NoMatch));
-}
-
-
-#[cfg(test)]
-#[test]
-fn test_parse_c_string() {
-    fn parse_c_string(input: &[u8]) -> Result<(&[u8], Vec<u8>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_c_string().map(|result| (parser.remain(), result))
-    }
-
-    macro_rules! assert_bad_sequence {
-        ($input:expr, $sequence:expr) => {
-            assert_eq!(parse_c_string($input)
-                       .map_err(|err| ParseError::from(err)),
-                       Err(ParseError::BadSequence($sequence.to_string())));
-        }
-    }
-
-    // Valid escapes
-    assert_parsed!(parse_c_string, b"\"BEL: \\a\"", b"BEL: \x07".to_vec());
-    assert_parsed!(parse_c_string, b"\"BS: \\b\"", b"BS: \x08".to_vec());
-    assert_parsed!(parse_c_string, b"\"HT: \\t\"", b"HT: \x09".to_vec());
-    assert_parsed!(parse_c_string, b"\"LF: \\n\"", b"LF: \x0a".to_vec());
-    assert_parsed!(parse_c_string, b"\"VT: \\v\"", b"VT: \x0b".to_vec());
-    assert_parsed!(parse_c_string, b"\"FF: \\f\"", b"FF: \x0c".to_vec());
-    assert_parsed!(parse_c_string, b"\"CR: \\r\"", b"CR: \x0d".to_vec());
-    assert_parsed!(parse_c_string, b"\"\\\\ (backslash)\"", b"\\ (backslash)".to_vec());
-    assert_parsed!(parse_c_string, b"\"\\\" (quote)\"", b"\" (quote)".to_vec());
-
-    assert_parsed!(parse_c_string, b"\"\\141\\142\\143\"", b"abc".to_vec());
-    assert_parsed!(parse_c_string, b"\"\\201\"", b"\x81".to_vec());
-
-    // Invalid escapes
-    assert_bad_sequence!(b"\"Unknown \\! escape\"", "\\!");
-    assert_bad_sequence!(b"\"Unterminated \\", "\\");
-    assert_bad_sequence!(b"\"One-digit octal: \\1.\"", "\\1.");
-    assert_bad_sequence!(b"\"One-digit octal at end: \\1", "\\1");
-    assert_bad_sequence!(b"\"Two-digit octal: \\12.\"", "\\12.");
-    assert_bad_sequence!(b"\"Two-digit octal at end: \\12", "\\12");
-    assert_bad_sequence!(b"\"Too big octal: \\666.\"", "\\6");
-
-    // Unterminated strings
-    let text = b"\"Sudden newline\n";
-    assert_eq!(parse_c_string(text),
-               Err(ErrorBuilder::UnexpectedEndOfLine(text)));
-
-    assert_eq!(parse_c_string(b"\"End of file"),
-               Err(ErrorBuilder::UnexpectedEndOfFile));
-
-    // Unquoted string
-    assert_eq!(parse_c_string(b"no quote at the beginning"),
-               Err(ErrorBuilder::NoMatch))
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_filename() {
-    fn parse_filename(input: &[u8]) -> Result<(&[u8], Filename<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_filename().map(|result| (parser.remain(), result))
-    }
-
-    macro_rules! assert_path {
-        ($input:expr, $result:expr) => {
-            assert_path!($input, $result, b"");
-        };
-        ($input:expr, $result:expr, $remain:expr) => {
-            assert_parsed!(parse_filename, $input, Filename::Real(Cow::Owned(PathBuf::from($result))), $remain);
-        };
-    }
-
-    assert_path!(b"aaa", "aaa");
-    assert_path!(b"      aaa", "aaa");
-    assert_path!(b"aaa\nbbb", "aaa", b"\nbbb");
-    assert_path!(b"aaa time", "aaa", b" time");
-
-    assert_path!(b"\"aaa\"", "aaa");
-    assert_path!(b"      \"aaa\"", "aaa");
-    assert_path!(b"\"aa aa\"", "aa aa");
-    assert_path!(b"\"aa\\\"aa\"", "aa\"aa");
-    assert_path!(b"\"aa\\\\aa\"", "aa\\aa");
-    assert_path!(b"\"aa\\naa\"", "aa\naa");
-
-    assert_path!(b"\"aa\\142aa\"", "aabaa");
-
-    // Invalid quoted filenames
-    assert_path!(b"\"Unterminated quotes", "\"Unterminated", b" quotes");
-    assert_path!(b"\"Sudden newline\n", "\"Sudden", b" newline\n");
-    assert_path!(b"\"\\999 (quoted)\"", "\"\\999", b" (quoted)\"");
-
-    assert_parsed!(parse_filename, b"/dev/null", Filename::DevNull);
-    assert_parsed!(parse_filename, b"\"/dev/null\"", Filename::DevNull);
-
-    assert_eq!(parse_filename(b"  \n"), Err(ErrorBuilder::NoMatch));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_mode() {
-    fn parse_mode(input: &[u8]) -> Result<(&[u8], u32), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_mode().map(|result| (parser.remain(), result))
-    }
-
-    macro_rules! assert_bad_mode(
-        ($mode:expr) => {
-            let mode = $mode;
-            assert_parse_error!(
-                parse_mode, mode.as_bytes(),
-                ParseError::BadMode(mode.to_string()));
-        };
-    );
-
-    assert_parsed!(parse_mode, b"123456", 0o123456);
-    assert_parsed!(parse_mode, b"012345", 0o12345);
-    assert_parsed!(parse_mode, b"   123456", 0o123456);
-    assert_parsed!(parse_mode, b"   012345", 0o12345);
-
-    assert_parsed!(parse_mode, b"100755", 0o100755);
-    assert_parsed!(parse_mode, b"100644", 0o100644);
-
-    assert_eq!(parse_mode(b""), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_mode(b"x"), Err(ErrorBuilder::NoMatch));
-
-    assert_bad_mode!("100aaa");
-    assert_bad_mode!("1");
-    assert_bad_mode!("10000000");
-    assert_bad_mode!("1000000000000000000000000000");
-
-    // Report only the mode, not the rest of the line
-    assert_parse_error!(
-        parse_mode, b"100abc, more input here",
-                ParseError::BadMode("100abc".to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_metadata_line() {
-    use self::MetadataLine::*;
-
-    fn parse_metadata_line(input: &[u8]) -> Result<(&[u8], MetadataLine<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_metadata_line().map(|result| (parser.remain(), result))
-    }
-
-    // All of them in basic form
-    assert_parsed!(parse_metadata_line, b"diff --git aaa bbb\n", GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb")))));
-
-    assert_parsed!(parse_metadata_line, b"--- aaa\n", MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa")))));
-    assert_parsed!(parse_metadata_line, b"+++ aaa\n", PlusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa")))));
-
-    // Filename with date
-    assert_parsed!(parse_metadata_line, b"--- a/bla/ble.c	2013-09-23 18:41:09.000000000 -0400\n", MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("a/bla/ble.c")))));
-
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_git_hash() {
-    fn parse_git_hash(input: &[u8]) -> Result<(&[u8], &[u8]), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_git_hash().map(|result| (parser.remain(), result))
-    }
-
-    // A shortened SHA1
-    let hash = b"3505ee3";
-    assert_parsed!(parse_git_hash, hash, s!(hash));
-
-    // A full SHA1 (of an empty file)
-    let hash = b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-    assert_parsed!(parse_git_hash, hash, s!(hash));
-
-    // An oversized SHA1 (GNU patch does not check maximum length)
-    let hash = b"0123456789abcdef0123456789abcdef0123456789abcdef";
-    assert_parsed!(parse_git_hash, hash, s!(hash));
-
-    // An HASH terminated by a non-hex character
-    assert_parsed!(parse_git_hash, b"123456:other", s!(b"123456"), s!(b":other"));
-
-    // Invalid sequences
-    assert_parse_error!(parse_git_hash, b"",
-                        ParseError::BadHash("".to_string()));
-
-    assert_parse_error!(parse_git_hash, b" \t 123456",
-                        ParseError::BadHash("".to_string()));
-
-    assert_parse_error!(parse_git_hash, b"non-hex",
-                        ParseError::BadHash("non".to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_git_metadata_line() {
-    use self::GitMetadataLine::*;
-
-    fn parse_git_metadata_line(input: &[u8]) -> Result<(&[u8], GitMetadataLine<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_git_metadata_line().map(|result| (parser.remain(), result))
-    }
-
-    // All of them in basic form
-    assert_parsed!(parse_git_metadata_line, b"index 123456789ab..fecdba98765\n", Index(b"123456789ab", b"fecdba98765", None));
-    assert_parsed!(parse_git_metadata_line, b"index 123456789ab..fecdba98765 100644\n", Index(b"123456789ab", b"fecdba98765", Some(0o100644)));
-
-    assert_parsed!(parse_git_metadata_line, b"old mode 100644\n",         OldMode(0o100644));
-    assert_parsed!(parse_git_metadata_line, b"new mode 100644\n",         NewMode(0o100644));
-    assert_parsed!(parse_git_metadata_line, b"deleted file mode 100644\n", DeletedFileMode(0o100644));
-    assert_parsed!(parse_git_metadata_line, b"new file mode 100644\n",    NewFileMode(0o100644));
-
-    assert_parsed!(parse_git_metadata_line, b"rename from blabla\n", RenameFrom);
-    assert_parsed!(parse_git_metadata_line, b"rename to blabla\n", RenameTo);
-
-    assert_parsed!(parse_git_metadata_line, b"copy from blabla\n", CopyFrom);
-    assert_parsed!(parse_git_metadata_line, b"copy to blabla\n", CopyTo);
-
-    assert_parsed!(parse_git_metadata_line, b"GIT binary patch\n", GitBinaryPatch);
-    assert_eq!(parse_git_metadata_line(b"GIT binary patch ???\n"),
-               Err(ErrorBuilder::NoMatch));
-
-    // Random garbage
-    assert_eq!(parse_git_metadata_line(b"Bla ble bli.\n"),
-               Err(ErrorBuilder::NoMatch));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_patch_line() {
-    use self::PatchLine::*;
-    use self::MetadataLine::*;
-
-    fn parse_patch_line(input: &[u8]) -> Result<(&[u8], PatchLine<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_patch_line().map(|result| (parser.remain(), result))
-    }
-
-    assert_parsed!(parse_patch_line, b"diff --git aaa bbb\n", Metadata(GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
-    assert_parsed!(parse_patch_line, b"--- aaa\n", Metadata(MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa"))))));
-    assert_parsed!(parse_patch_line, b"+++ bbb\n", Metadata(PlusFilename(Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
-
-    assert_garbage!(parse_patch_line, b"Bla ble bli.\n");
-
-    assert_garbage!(parse_patch_line, b"index 0123456789a..fedcba98765 100644\n");
-
-    assert_garbage!(parse_patch_line, b"old mode 100644\n");
-    assert_garbage!(parse_patch_line, b"new mode 100755\n");
-    assert_garbage!(parse_patch_line, b"deleted file mode 100644\n");
-    assert_garbage!(parse_patch_line, b"new file mode 100644\n");
-
-    assert_garbage!(parse_patch_line, b"rename from oldname\n");
-    assert_garbage!(parse_patch_line, b"rename to newname\n");
-    assert_garbage!(parse_patch_line, b"copy from oldname\n");
-    assert_garbage!(parse_patch_line, b"copy to newname\n");
-    assert_garbage!(parse_patch_line, b"GIT binary patch\n");
-
-    assert_parsed!(parse_patch_line, b"", EndOfPatch);
-
-    assert_garbage!(parse_patch_line, b"No newline at EOF");
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_git_patch_line() {
-    use self::PatchLine::*;
-    use self::MetadataLine::*;
-    use self::GitMetadataLine::*;
-
-    fn parse_git_patch_line(input: &[u8]) -> Result<(&[u8], PatchLine<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_git_patch_line().map(|result| (parser.remain(), result))
-    }
-
-    assert_parsed!(parse_git_patch_line, b"diff --git aaa bbb\n", Metadata(GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
-    assert_parsed!(parse_git_patch_line, b"--- aaa\n", Metadata(MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa"))))));
-
-    assert_garbage!(parse_git_patch_line, b"Bla ble bli.\n");
-
-    assert_parsed!(parse_git_patch_line, b"index 0123456789a..fedcba98765 100644\n", GitMetadata(Index(b"0123456789a", b"fedcba98765", Some(0o100644))));
-
-    assert_parsed!(parse_git_patch_line, b"old mode 100644\n",          GitMetadata(OldMode(0o100644)));
-    assert_parsed!(parse_git_patch_line, b"new mode 100755\n",          GitMetadata(NewMode(0o100755)));
-    assert_parsed!(parse_git_patch_line, b"deleted file mode 100644\n", GitMetadata(DeletedFileMode(0o100644)));
-    assert_parsed!(parse_git_patch_line, b"new file mode 100644\n",     GitMetadata(NewFileMode(0o100644)));
-
-    assert_parsed!(parse_git_patch_line, b"rename from oldname\n", GitMetadata(RenameFrom));
-    assert_parsed!(parse_git_patch_line, b"rename to newname\n", GitMetadata(RenameTo));
-    assert_parsed!(parse_git_patch_line, b"copy from oldname\n", GitMetadata(CopyFrom));
-    assert_parsed!(parse_git_patch_line, b"copy to newname\n", GitMetadata(CopyTo));
-    assert_parsed!(parse_git_patch_line, b"GIT binary patch\n", GitMetadata(GitBinaryPatch));
-
-    assert_parsed!(parse_git_patch_line, b"", EndOfPatch);
-
-    assert_garbage!(parse_git_patch_line, b"No newline at EOF");
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_number_usize() {
-    fn parse_number_usize(input: &[u8]) -> Result<(&[u8], usize), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_number_usize().map(|result| (parser.remain(), result))
-    }
-
-    assert_parsed!(parse_number_usize, b"0", 0);
-    assert_parsed!(parse_number_usize, b"1", 1);
-    assert_parsed!(parse_number_usize, b"123", 123);
-
-    let num = "";
-    assert_parse_error!(parse_number_usize, num.as_bytes(),
-                        ParseError::BadNumber(num.to_string()));
-
-    let num = "xyz";
-    assert_parse_error!(parse_number_usize, num.as_bytes(),
-                        ParseError::BadNumber(num.to_string()));
-
-    let num = "123456789012345678901234567890";
-    assert_parse_error!(parse_number_usize, num.as_bytes(),
-                        ParseError::NumberTooBig(num.to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_hunk_line_and_count() {
-    fn parse_hunk_line_and_count(input: &[u8]) -> Result<(&[u8], (usize, usize)), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_hunk_line_and_count().map(|result| (parser.remain(), result))
-    }
-
-    assert_parsed!(parse_hunk_line_and_count, b"2", (2, 1));
-    assert_parsed!(parse_hunk_line_and_count, b"2,3", (2, 3));
-    assert_parsed!(parse_hunk_line_and_count, b"123,456", (123, 456));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_hunk_header() {
-    fn parse_hunk_header(input: &[u8]) -> Result<(&[u8], HunkHeader<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_hunk_header().map(|result| (parser.remain(), result))
-    }
-
-    let h1 = HunkHeader {
-        add_line: 3,
-        add_count: 4,
-        remove_line: 1,
-        remove_count: 2,
-
-        function: &b""[..],
-    };
-
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @@\n", h1);
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @\n", h1);
-
-    let h2 = HunkHeader {
-        add_line: 6,
-        add_count: 1,
-        remove_line: 5,
-        remove_count: 1,
-
-        function: &b""[..],
-    };
-
-    assert_parsed!(parse_hunk_header, b"@@ -5 +6 @@\n", h2);
-    assert_parsed!(parse_hunk_header, b"@@ -5 +6 @\n", h2);
-
-    let h3 = HunkHeader {
-        add_line: 3,
-        add_count: 4,
-        remove_line: 1,
-        remove_count: 2,
-
-        function: s!(b"function name"),
-    };
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @@ function name\n", h3);
-
-    let h4 = HunkHeader {
-        add_line: 3,
-        add_count: 4,
-        remove_line: 1,
-        remove_count: 2,
-
-        function: s!(b""),
-    };
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @@function name\n", h4);
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @function name\n", h4);
-    assert_parsed!(parse_hunk_header, b"@@ -1,2 +3,4 @ function name\n", h4);
-
-    // garbage with EOL
-    assert_eq!(parse_hunk_header(b"\n"), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_hunk_header(b"some garbage\n"), Err(ErrorBuilder::NoMatch));
-
-    // garbage without EOL
-    assert_eq!(parse_hunk_header(b""), Err(ErrorBuilder::NoMatch));
-    assert_eq!(parse_hunk_header(b"some garbage"), Err(ErrorBuilder::NoMatch));
-
-    assert_parse_error!(parse_hunk_header, b"@@ - invalid\n",
-                        ParseError::BadHunkHeader("@@ - invalid".to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_hunk_line() {
-    fn parse_hunk_line(input: &[u8]) -> Result<(&[u8], (HunkLineType, &[u8])), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_hunk_line().map(|result| (parser.remain(), result))
-    }
-
-    // Adding
-    assert_parsed!(parse_hunk_line, b"+\n",                 (HunkLineType::Add, s!(b"\n")));
-    assert_parsed!(parse_hunk_line, b"+aaa\n",              (HunkLineType::Add, s!(b"aaa\n")));
-    assert_parsed!(parse_hunk_line, b"+    bla ble bli;\n", (HunkLineType::Add, s!(b"    bla ble bli;\n")));
-
-    // Removing
-    assert_parsed!(parse_hunk_line, b"-\n",                 (HunkLineType::Remove, s!(b"\n")));
-    assert_parsed!(parse_hunk_line, b"-aaa\n",              (HunkLineType::Remove, s!(b"aaa\n")));
-    assert_parsed!(parse_hunk_line, b"-    bla ble bli;\n", (HunkLineType::Remove, s!(b"    bla ble bli;\n")));
-
-    // Context
-    assert_parsed!(parse_hunk_line, b" \n",                 (HunkLineType::Context, s!(b"\n")));
-    assert_parsed!(parse_hunk_line, b" aaa\n",              (HunkLineType::Context, s!(b"aaa\n")));
-    assert_parsed!(parse_hunk_line, b"     bla ble bli;\n", (HunkLineType::Context, s!(b"    bla ble bli;\n")));
-
-    // No newline...
-    assert_parsed!(parse_hunk_line, b"+    bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Add,     s!(b"    bla ble bli;")));
-    assert_parsed!(parse_hunk_line, b"-    bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Remove,  s!(b"    bla ble bli;")));
-    assert_parsed!(parse_hunk_line, b"     bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Context, s!(b"    bla ble bli;")));
-
-    // Localized newline...
-    assert_parsed!(parse_hunk_line, "     bla ble bli;\n\\ Chybí znak konce řádku na konci souboru\n".as_bytes(), (HunkLineType::Context, s!(b"    bla ble bli;")));
-
-    // XXX: patch specialty: See comment in `hunk_line`.
-    assert_parsed!(parse_hunk_line, b"\t\n",                 (HunkLineType::Context, s!(b"\t\n")));
-    assert_parsed!(parse_hunk_line, b"\taaa\n",              (HunkLineType::Context, s!(b"\taaa\n")));
-    assert_parsed!(parse_hunk_line, b"\t\tbla ble bli;\n",   (HunkLineType::Context, s!(b"\t\tbla ble bli;\n")));
-
-    // XXX: patch specialty: See comment in `hunk_line`.
-    assert_parsed!(parse_hunk_line, b"\n", (HunkLineType::Context, s!(b"\n")));
-
-    // Bad line
-    assert_parse_error!(parse_hunk_line, b"wtf is this\n",
-                        ParseError::BadLineInHunk("wtf is this".to_string()));
-    assert_parse_error!(parse_hunk_line, b"wtf",
-                        ParseError::BadLineInHunk("wtf".to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_hunk() {
-    fn parse_hunk(input: &[u8]) -> Result<(&[u8], TextHunk<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_hunk().map(|result| (parser.remain(), result))
-    }
-
-    // Ok hunk
-    let hunk_txt = br#"@@ -100,6 +110,7 @@ place
- aaa
- bbb
- ccc
--ddd
-+eee
-+fff
- ggg
- hhh
-"#;
-
-    let h = parse_hunk(hunk_txt).unwrap().1;
-    assert_eq!(h.remove.target_line, 99);
-    assert_eq!(h.add.target_line, 109);
-
-    assert_eq!(&h.add.content[..], [b"aaa\n", b"bbb\n", b"ccc\n", b"eee\n", b"fff\n", b"ggg\n", b"hhh\n"]);
-    assert_eq!(&h.remove.content[..], [b"aaa\n", b"bbb\n", b"ccc\n", b"ddd\n", b"ggg\n", b"hhh\n"]);
-
-    assert_eq!(h.prefix_context, 3);
-    assert_eq!(h.suffix_context, 2);
-
-    assert_eq!(h.function, b"place");
-
-
-    // Too short hunk
-    let hunk_txt = br#"@@ -100,6 +110,7 @@ place
- aaa
- bbb
- ccc
-"#;
-    assert_parse_error!(parse_hunk, s!(hunk_txt),
-                        ParseError::UnexpectedEndOfFile);
-
-
-    // Bad line in hunk (nonsense)
-    let hunk_txt = br#"@@ -100,6 +110,7 @@ place
- aaa
- bbb
- ccc
-xxxxx
-"#;
-    assert_parse_error!(parse_hunk, s!(hunk_txt),
-                        ParseError::BadLineInHunk("xxxxx".to_string()));
-
-
-    // Bad line in hunk (unexpected '+', '-' or ' ')
-    let hunk_txt = br#"@@ -100,3 +110,2 @@ place
- aaa
--bbb
--ccc
- ddd
-"#;
-    assert_parse_error!(parse_hunk, s!(hunk_txt),
-                        ParseError::BadLineInHunk(" ddd".to_string()));
-
-    // Invalid hunk header
-    assert_parse_error!(parse_hunk, b"@@ - invalid\n",
-                        ParseError::BadHunkHeader("@@ - invalid".to_string()));
-}
-
-#[cfg(test)]
-#[test]
-fn test_parse_hunks() {
-    fn parse_hunks(input: &[u8]) -> Result<(&[u8], HunksVec<'_>), ErrorBuilder<'_>> {
-        let mut parser = InputParser::new(input);
-        parser.take_hunks().map(|result| (parser.remain(), result))
-    }
-
-    let hunks_txt = br#"@@ -100,3 +110,3 @@ place1
- aaa
--bbb
-+ccc
- ddd
-@@ -200,3 +210,3 @@ place2
- mmm
--nnn
-+ooo
- ppp
-Some other line...
-Other content.
-"#;
-
-    let hs = parse_hunks(hunks_txt).unwrap().1;
-    assert_eq!(hs.len(), 2);
-
-    assert_eq!(hs[0].remove.target_line, 99);
-    assert_eq!(hs[1].remove.target_line, 199);
-
-    assert_eq!(hs[0].function, b"place1");
-    assert_eq!(hs[1].function, b"place2");
 }
 
 #[derive(Debug, Default)]
@@ -1576,15 +1073,12 @@ struct FilePatchMetadata<'a> {
     new_permissions: Option<Permissions>,
     old_hash: Option<&'a [u8]>,
     new_hash: Option<&'a [u8]>,
+    binary: bool,
 }
 
-impl<'a> FilePatchMetadata<'a> {
-    pub fn have_filename(&self) -> bool {
-        self.old_filename.is_some() || self.new_filename.is_some()
-    }
-
-    pub fn recognize_kind(&self, hunks: &[TextHunk]) -> FilePatchKind {
-        // Check if the patch source or target is a zero-length file.
+fn recognize_content_kind(content: &PatchContent) -> FilePatchKind {
+    // Check if the patch source or target is a zero-length file.
+    if let PatchContent::Text{ hunks } = content {
         if hunks.len() == 1 {
             let only_hunk = &hunks[0];
 
@@ -1602,17 +1096,23 @@ impl<'a> FilePatchMetadata<'a> {
                 }
             }
         }
+    }
 
-        // Then it is modifying type
-        FilePatchKind::Modify
+    // Then it is modifying type
+    FilePatchKind::Modify
+}
+
+impl<'a> FilePatchMetadata<'a> {
+    pub fn have_filename(&self) -> bool {
+        self.old_filename.is_some() || self.new_filename.is_some()
     }
 
     /// This function will return `None` if some necessary metadata is missing
-    pub fn build_filepatch(self, hunks: HunksVec<'a>) -> Option<FilePatch<'a>> {
+    pub fn build_filepatch(self, content: PatchContent<'a>) -> Option<FilePatch<'a>> {
         let builder = FilePatchBuilder::default();
 
         // Set the kind
-        let builder = builder.kind(self.recognize_kind(&hunks));
+        let builder = builder.kind(recognize_content_kind(&content));
 
         // Set the filenames
         let has_old_filename = matches!(self.old_filename, Some(Filename::Real(_)));
@@ -1656,8 +1156,8 @@ impl<'a> FilePatchMetadata<'a> {
             .old_hash(self.old_hash)
             .new_hash(self.new_hash)
 
-            // Set the hunks
-            .hunks(hunks);
+            // Set the content
+            .content(content);
 
         // Build
         Some(builder.build().unwrap()) // NOTE(unwrap): It would be our bug if we didn't provide all necessary values.
@@ -1665,17 +1165,793 @@ impl<'a> FilePatchMetadata<'a> {
 
     /// This function will return `None` if some necessary metadata is missing
     pub fn build_hunkless_filepatch(self) -> Option<FilePatch<'a>> {
-        self.build_filepatch(HunksVec::new())
+        self.build_filepatch(PatchContent::default())
+    }
+}
+
+pub fn parse_patch<'a>(bytes: &'a [u8], arena: &'a ByteArena, strip: usize) -> Result<Patch<'a>, ParseError> {
+    let mut parser = InputParser::new(bytes, arena);
+
+    let mut wants_header = true;
+    let mut header = &bytes[..0];
+    let mut file_patches = Vec::<FilePatch>::new();
+
+    loop {
+        // Parse one filepatch at time. If it is the first one, ask it to give us its header as well.
+        let (filepatch_header, mut filepatch) = match parser.take_filepatch(wants_header) {
+            // We got one
+            Ok(header_and_filepatch) => header_and_filepatch,
+
+            // No more filepatches...
+            Err(NoMatch) => break,
+
+            // Actual error
+            Err(err) => {
+                return Err(ParseError::from(err));
+            }
+        };
+
+        // Complain if file type changes
+        if let (Some(old_permissions), Some(new_permissions)) = (filepatch.old_permissions(), filepatch.new_permissions()) {
+            let old_mode = old_permissions.mode();
+            let new_mode = new_permissions.mode();
+            if (old_mode ^ new_mode) & 0o170000 != 0 {
+                return Err(ParseError::BadModeChange(old_mode, new_mode));
+            }
+        }
+
+        if wants_header {
+            // We take header from the first FilePatch and then we don't want any more
+            header = filepatch_header;
+            wants_header = false;
+        }
+
+        filepatch.strip(strip);
+        file_patches.push(filepatch);
+    }
+
+    Ok(Patch {
+        header,
+        file_patches,
+        warnings: parser.warnings,
+    })
+}
+
+
+#[cfg(test)]
+macro_rules! assert_parsed {
+    ( $parse_func:ident, $input:expr, $result:expr ) => {
+        assert_parsed!($parse_func, $input, $result, b"")
+    };
+    ( $parse_func:ident, $input:expr, $result:expr, $remain:expr ) => {
+        {
+            let arena = ByteArena::new();
+            let mut parser = InputParser::new($input.as_ref(), &arena);
+            let result = parser.$parse_func();
+            let remain = parser.remain();
+            assert_eq!(result.as_ref(), Ok(&$result), "parse result mismatch");
+            assert_eq!(remain, &$remain[..], "parse remainder mismatch");
+        }
+    };
+}
+
+#[cfg(test)]
+macro_rules! assert_garbage {
+    ( $parse_func:ident, $input:expr) => {
+        assert_parsed!($parse_func, $input, Garbage($input))
+    };
+}
+
+#[cfg(test)]
+macro_rules! assert_no_match {
+    ( $parse_func:ident, $input:expr ) => {
+        {
+            let arena = ByteArena::new();
+            let mut parser = InputParser::new($input.as_ref(), &arena);
+            let ret = parser.$parse_func();
+            assert_eq!(ret, Err(ErrorBuilder::NoMatch));
+        }
+    };
+}
+
+#[cfg(test)]
+macro_rules! assert_parse_error {
+    ( $parse_func:ident, $input:expr, $error:expr ) => {
+        {
+            let arena = ByteArena::new();
+            let mut parser = InputParser::new($input.as_ref(), &arena);
+            let ret = parser.$parse_func();
+            match ret {
+                Err(error) => {
+                    assert_eq!(ParseError::from(error), $error);
+                }
+
+                _ => {
+                    panic!("Parsing {:?}, got unexpected return: {:?}", $input, ret);
+                }
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+macro_rules! assert_lines_eq {
+    ( $input:expr, $lines:expr ) => {
+        {
+            for (line, expect) in $input.split(|&c| c == b'\n').zip($lines) {
+                assert_eq!(line, expect.as_bytes());
+            }
+        }
+    };
+}
+
+/// Shortcut to make slice from byte string literal
+#[cfg(test)]
+macro_rules! s { ( $byte_string:expr ) => { &$byte_string[..] } }
+
+#[cfg(test)]
+#[test]
+fn test_parse_oct3() {
+    // Valid numbers
+    assert_parsed!(take_oct3, b"123", 0o123);
+    assert_parsed!(take_oct3, b"3456", 0o345, b"6");
+
+    // Various invalid sequences
+    assert_no_match!(take_oct3, b"");
+    assert_no_match!(take_oct3, b"4");
+    assert_no_match!(take_oct3, b"x");
+    assert_no_match!(take_oct3, b"1");
+    assert_no_match!(take_oct3, b"18");
+    assert_no_match!(take_oct3, b"1x");
+    assert_no_match!(take_oct3, b"12");
+    assert_no_match!(take_oct3, b"128");
+    assert_no_match!(take_oct3, b"12x");
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_c_string() {
+    macro_rules! assert_bad_sequence {
+        ($input:expr, $sequence:expr) => {
+            assert_parse_error!(take_c_string, $input,
+                                ParseError::BadSequence($sequence.to_string()));
+        }
+    }
+
+    // Valid escapes
+    assert_parsed!(take_c_string, b"\"BEL: \\a\"", b"BEL: \x07".to_vec());
+    assert_parsed!(take_c_string, b"\"BS: \\b\"", b"BS: \x08".to_vec());
+    assert_parsed!(take_c_string, b"\"HT: \\t\"", b"HT: \x09".to_vec());
+    assert_parsed!(take_c_string, b"\"LF: \\n\"", b"LF: \x0a".to_vec());
+    assert_parsed!(take_c_string, b"\"VT: \\v\"", b"VT: \x0b".to_vec());
+    assert_parsed!(take_c_string, b"\"FF: \\f\"", b"FF: \x0c".to_vec());
+    assert_parsed!(take_c_string, b"\"CR: \\r\"", b"CR: \x0d".to_vec());
+    assert_parsed!(take_c_string, b"\"\\\\ (backslash)\"", b"\\ (backslash)".to_vec());
+    assert_parsed!(take_c_string, b"\"\\\" (quote)\"", b"\" (quote)".to_vec());
+
+    assert_parsed!(take_c_string, b"\"\\141\\142\\143\"", b"abc".to_vec());
+    assert_parsed!(take_c_string, b"\"\\201\"", b"\x81".to_vec());
+
+    // Invalid escapes
+    assert_bad_sequence!(b"\"Unknown \\! escape\"", "\\!");
+    assert_bad_sequence!(b"\"Unterminated \\", "\\");
+    assert_bad_sequence!(b"\"One-digit octal: \\1.\"", "\\1.");
+    assert_bad_sequence!(b"\"One-digit octal at end: \\1", "\\1");
+    assert_bad_sequence!(b"\"Two-digit octal: \\12.\"", "\\12.");
+    assert_bad_sequence!(b"\"Two-digit octal at end: \\12", "\\12");
+    assert_bad_sequence!(b"\"Too big octal: \\666.\"", "\\6");
+
+    // Unterminated strings
+    let text = b"\"Sudden newline\n";
+    assert_parse_error!(take_c_string, text,
+                        ParseError::UnexpectedEndOfLine("\"Sudden newline".to_string()));
+
+    assert_parse_error!(take_c_string, b"\"End of file",
+                        ParseError::UnexpectedEndOfFile);
+
+    // Unquoted string
+    assert_no_match!(take_c_string, b"no quote at the beginning");
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_filename() {
+    macro_rules! assert_path {
+        ($input:expr, $result:expr) => {
+            assert_path!($input, $result, b"");
+        };
+        ($input:expr, $result:expr, $remain:expr) => {
+            assert_parsed!(take_filename, $input, Filename::Real(Cow::Owned(PathBuf::from($result))), $remain);
+        };
+    }
+
+    assert_path!(b"aaa", "aaa");
+    assert_path!(b"      aaa", "aaa");
+    assert_path!(b"aaa\nbbb", "aaa", b"\nbbb");
+    assert_path!(b"aaa time", "aaa", b" time");
+
+    assert_path!(b"\"aaa\"", "aaa");
+    assert_path!(b"      \"aaa\"", "aaa");
+    assert_path!(b"\"aa aa\"", "aa aa");
+    assert_path!(b"\"aa\\\"aa\"", "aa\"aa");
+    assert_path!(b"\"aa\\\\aa\"", "aa\\aa");
+    assert_path!(b"\"aa\\naa\"", "aa\naa");
+
+    assert_path!(b"\"aa\\142aa\"", "aabaa");
+
+    // Invalid quoted filenames
+    assert_path!(b"\"Unterminated quotes", "\"Unterminated", b" quotes");
+    assert_path!(b"\"Sudden newline\n", "\"Sudden", b" newline\n");
+    assert_path!(b"\"\\999 (quoted)\"", "\"\\999", b" (quoted)\"");
+
+    assert_parsed!(take_filename, b"/dev/null", Filename::DevNull);
+    assert_parsed!(take_filename, b"\"/dev/null\"", Filename::DevNull);
+
+    assert_no_match!(take_filename, b"  \n");
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_mode() {
+    macro_rules! assert_bad_mode(
+        ($mode:expr) => {
+            let mode = $mode;
+            assert_parse_error!(
+                take_mode, mode.as_bytes(),
+                ParseError::BadMode(mode.to_string()));
+        };
+    );
+
+    assert_parsed!(take_mode, b"123456", 0o123456);
+    assert_parsed!(take_mode, b"012345", 0o12345);
+    assert_parsed!(take_mode, b"   123456", 0o123456);
+    assert_parsed!(take_mode, b"   012345", 0o12345);
+
+    assert_parsed!(take_mode, b"100755", 0o100755);
+    assert_parsed!(take_mode, b"100644", 0o100644);
+
+    assert_no_match!(take_mode, b"");
+    assert_no_match!(take_mode, b"x");
+
+    assert_bad_mode!("100aaa");
+    assert_bad_mode!("1");
+    assert_bad_mode!("10000000");
+    assert_bad_mode!("1000000000000000000000000000");
+
+    // Report only the mode, not the rest of the line
+    assert_parse_error!(
+        take_mode, b"100abc, more input here",
+                ParseError::BadMode("100abc".to_string()));
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_metadata_line() {
+    use self::MetadataLine::*;
+
+    // All of them in basic form
+    assert_parsed!(take_metadata_line, b"diff --git aaa bbb\n", GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb")))));
+
+    assert_parsed!(take_metadata_line, b"--- aaa\n", MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa")))));
+    assert_parsed!(take_metadata_line, b"+++ aaa\n", PlusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa")))));
+
+    // Filename with date
+    assert_parsed!(take_metadata_line, b"--- a/bla/ble.c	2013-09-23 18:41:09.000000000 -0400\n", MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("a/bla/ble.c")))));
+
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_git_hash() {
+    // A shortened SHA1
+    let hash = b"3505ee3";
+    assert_parsed!(take_git_hash, hash, s!(hash));
+
+    // A full SHA1 (of an empty file)
+    let hash = b"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    assert_parsed!(take_git_hash, hash, s!(hash));
+
+    // An oversized SHA1 (GNU patch does not check maximum length)
+    let hash = b"0123456789abcdef0123456789abcdef0123456789abcdef";
+    assert_parsed!(take_git_hash, hash, s!(hash));
+
+    // An HASH terminated by a non-hex character
+    assert_parsed!(take_git_hash, b"123456:other", s!(b"123456"), s!(b":other"));
+
+    // Invalid sequences
+    assert_parse_error!(take_git_hash, b"",
+                        ParseError::BadHash("".to_string()));
+
+    assert_parse_error!(take_git_hash, b" \t 123456",
+                        ParseError::BadHash("".to_string()));
+
+    assert_parse_error!(take_git_hash, b"non-hex",
+                        ParseError::BadHash("non".to_string()));
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_git_metadata_line() {
+    use self::GitMetadataLine::*;
+
+    // All of them in basic form
+    assert_parsed!(take_git_metadata_line, b"index 123456789ab..fecdba98765\n", Index(b"123456789ab", b"fecdba98765", None));
+    assert_parsed!(take_git_metadata_line, b"index 123456789ab..fecdba98765 100644\n", Index(b"123456789ab", b"fecdba98765", Some(0o100644)));
+
+    assert_parsed!(take_git_metadata_line, b"old mode 100644\n",         OldMode(0o100644));
+    assert_parsed!(take_git_metadata_line, b"new mode 100644\n",         NewMode(0o100644));
+    assert_parsed!(take_git_metadata_line, b"deleted file mode 100644\n", DeletedFileMode(0o100644));
+    assert_parsed!(take_git_metadata_line, b"new file mode 100644\n",    NewFileMode(0o100644));
+
+    assert_parsed!(take_git_metadata_line, b"rename from blabla\n", RenameFrom);
+    assert_parsed!(take_git_metadata_line, b"rename to blabla\n", RenameTo);
+
+    assert_parsed!(take_git_metadata_line, b"copy from blabla\n", CopyFrom);
+    assert_parsed!(take_git_metadata_line, b"copy to blabla\n", CopyTo);
+
+    assert_parsed!(take_git_metadata_line, b"GIT binary patch\n", GitBinaryPatch);
+    assert_no_match!(take_git_metadata_line, b"GIT binary patch ???\n");
+
+    // Random garbage
+    assert_no_match!(take_git_metadata_line, b"Bla ble bli.\n");
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_patch_line() {
+    use self::PatchLine::*;
+    use self::MetadataLine::*;
+
+    assert_parsed!(take_patch_line, b"diff --git aaa bbb\n", Metadata(GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
+    assert_parsed!(take_patch_line, b"--- aaa\n", Metadata(MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa"))))));
+    assert_parsed!(take_patch_line, b"+++ bbb\n", Metadata(PlusFilename(Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
+
+    assert_garbage!(take_patch_line, b"Bla ble bli.\n");
+
+    assert_garbage!(take_patch_line, b"index 0123456789a..fedcba98765 100644\n");
+
+    assert_garbage!(take_patch_line, b"old mode 100644\n");
+    assert_garbage!(take_patch_line, b"new mode 100755\n");
+    assert_garbage!(take_patch_line, b"deleted file mode 100644\n");
+    assert_garbage!(take_patch_line, b"new file mode 100644\n");
+
+    assert_garbage!(take_patch_line, b"rename from oldname\n");
+    assert_garbage!(take_patch_line, b"rename to newname\n");
+    assert_garbage!(take_patch_line, b"copy from oldname\n");
+    assert_garbage!(take_patch_line, b"copy to newname\n");
+    assert_garbage!(take_patch_line, b"GIT binary patch\n");
+
+    assert_parsed!(take_patch_line, b"", EndOfPatch);
+
+    assert_garbage!(take_patch_line, b"No newline at EOF");
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_git_patch_line() {
+    use self::PatchLine::*;
+    use self::MetadataLine::*;
+    use self::GitMetadataLine::*;
+
+    assert_parsed!(take_git_patch_line, b"diff --git aaa bbb\n", Metadata(GitDiffSeparator(Filename::Real(Cow::Owned(PathBuf::from("aaa"))), Filename::Real(Cow::Owned(PathBuf::from("bbb"))))));
+    assert_parsed!(take_git_patch_line, b"--- aaa\n", Metadata(MinusFilename(Filename::Real(Cow::Owned(PathBuf::from("aaa"))))));
+
+    assert_garbage!(take_git_patch_line, b"Bla ble bli.\n");
+
+    assert_parsed!(take_git_patch_line, b"index 0123456789a..fedcba98765 100644\n", GitMetadata(Index(b"0123456789a", b"fedcba98765", Some(0o100644))));
+
+    assert_parsed!(take_git_patch_line, b"old mode 100644\n",          GitMetadata(OldMode(0o100644)));
+    assert_parsed!(take_git_patch_line, b"new mode 100755\n",          GitMetadata(NewMode(0o100755)));
+    assert_parsed!(take_git_patch_line, b"deleted file mode 100644\n", GitMetadata(DeletedFileMode(0o100644)));
+    assert_parsed!(take_git_patch_line, b"new file mode 100644\n",     GitMetadata(NewFileMode(0o100644)));
+
+    assert_parsed!(take_git_patch_line, b"rename from oldname\n", GitMetadata(RenameFrom));
+    assert_parsed!(take_git_patch_line, b"rename to newname\n", GitMetadata(RenameTo));
+    assert_parsed!(take_git_patch_line, b"copy from oldname\n", GitMetadata(CopyFrom));
+    assert_parsed!(take_git_patch_line, b"copy to newname\n", GitMetadata(CopyTo));
+    assert_parsed!(take_git_patch_line, b"GIT binary patch\n", GitMetadata(GitBinaryPatch));
+
+    assert_parsed!(take_git_patch_line, b"", EndOfPatch);
+
+    assert_garbage!(take_git_patch_line, b"No newline at EOF");
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_number_usize() {
+    assert_parsed!(take_number_usize, b"0", 0);
+    assert_parsed!(take_number_usize, b"1", 1);
+    assert_parsed!(take_number_usize, b"123", 123);
+
+    let num = "";
+    assert_parse_error!(take_number_usize, num.as_bytes(),
+                        ParseError::BadNumber(num.to_string()));
+
+    let num = "xyz";
+    assert_parse_error!(take_number_usize, num.as_bytes(),
+                        ParseError::BadNumber(num.to_string()));
+
+    let num = "123456789012345678901234567890";
+    assert_parse_error!(take_number_usize, num.as_bytes(),
+                        ParseError::NumberTooBig(num.to_string()));
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_hunk_line_and_count() {
+    assert_parsed!(take_hunk_line_and_count, b"2", (2, 1));
+    assert_parsed!(take_hunk_line_and_count, b"2,3", (2, 3));
+    assert_parsed!(take_hunk_line_and_count, b"123,456", (123, 456));
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_hunk_header() {
+    let h1 = HunkHeader {
+        add_line: 3,
+        add_count: 4,
+        remove_line: 1,
+        remove_count: 2,
+
+        function: &b""[..],
+    };
+
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @@\n", h1);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @\n", h1);
+
+    let h2 = HunkHeader {
+        add_line: 6,
+        add_count: 1,
+        remove_line: 5,
+        remove_count: 1,
+
+        function: &b""[..],
+    };
+
+    assert_parsed!(take_hunk_header, b"@@ -5 +6 @@\n", h2);
+    assert_parsed!(take_hunk_header, b"@@ -5 +6 @\n", h2);
+
+    let h3 = HunkHeader {
+        add_line: 3,
+        add_count: 4,
+        remove_line: 1,
+        remove_count: 2,
+
+        function: s!(b"function name"),
+    };
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @@ function name\n", h3);
+
+    let h4 = HunkHeader {
+        add_line: 3,
+        add_count: 4,
+        remove_line: 1,
+        remove_count: 2,
+
+        function: s!(b""),
+    };
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @@function name\n", h4);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @function name\n", h4);
+    assert_parsed!(take_hunk_header, b"@@ -1,2 +3,4 @ function name\n", h4);
+
+    // garbage with EOL
+    assert_no_match!(take_hunk_header, b"\n");
+    assert_no_match!(take_hunk_header, b"some garbage\n");
+
+    // garbage without EOL
+    assert_no_match!(take_hunk_header, b"");
+    assert_no_match!(take_hunk_header, b"some garbage");
+
+    assert_parse_error!(take_hunk_header, b"@@ - invalid\n",
+                        ParseError::BadHunkHeader("@@ - invalid".to_string()));
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_hunk_line() {
+    // Adding
+    assert_parsed!(take_hunk_line, b"+\n",                 (HunkLineType::Add, s!(b"\n")));
+    assert_parsed!(take_hunk_line, b"+aaa\n",              (HunkLineType::Add, s!(b"aaa\n")));
+    assert_parsed!(take_hunk_line, b"+    bla ble bli;\n", (HunkLineType::Add, s!(b"    bla ble bli;\n")));
+
+    // Removing
+    assert_parsed!(take_hunk_line, b"-\n",                 (HunkLineType::Remove, s!(b"\n")));
+    assert_parsed!(take_hunk_line, b"-aaa\n",              (HunkLineType::Remove, s!(b"aaa\n")));
+    assert_parsed!(take_hunk_line, b"-    bla ble bli;\n", (HunkLineType::Remove, s!(b"    bla ble bli;\n")));
+
+    // Context
+    assert_parsed!(take_hunk_line, b" \n",                 (HunkLineType::Context, s!(b"\n")));
+    assert_parsed!(take_hunk_line, b" aaa\n",              (HunkLineType::Context, s!(b"aaa\n")));
+    assert_parsed!(take_hunk_line, b"     bla ble bli;\n", (HunkLineType::Context, s!(b"    bla ble bli;\n")));
+
+    // No newline...
+    assert_parsed!(take_hunk_line, b"+    bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Add,     s!(b"    bla ble bli;")));
+    assert_parsed!(take_hunk_line, b"-    bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Remove,  s!(b"    bla ble bli;")));
+    assert_parsed!(take_hunk_line, b"     bla ble bli;\n\\ No newline at end of file\n", (HunkLineType::Context, s!(b"    bla ble bli;")));
+
+    // Localized newline...
+    assert_parsed!(take_hunk_line, "     bla ble bli;\n\\ Chybí znak konce řádku na konci souboru\n".as_bytes(), (HunkLineType::Context, s!(b"    bla ble bli;")));
+
+    // XXX: patch specialty: See comment in `hunk_line`.
+    assert_parsed!(take_hunk_line, b"\t\n",                 (HunkLineType::Context, s!(b"\t\n")));
+    assert_parsed!(take_hunk_line, b"\taaa\n",              (HunkLineType::Context, s!(b"\taaa\n")));
+    assert_parsed!(take_hunk_line, b"\t\tbla ble bli;\n",   (HunkLineType::Context, s!(b"\t\tbla ble bli;\n")));
+
+    // XXX: patch specialty: See comment in `hunk_line`.
+    assert_parsed!(take_hunk_line, b"\n", (HunkLineType::Context, s!(b"\n")));
+
+    // Bad line
+    assert_parse_error!(take_hunk_line, b"wtf is this\n",
+                        ParseError::BadLineInHunk("wtf is this".to_string()));
+    assert_parse_error!(take_hunk_line, b"wtf",
+                        ParseError::BadLineInHunk("wtf".to_string()));
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_hunk() {
+    let arena = ByteArena::new();
+
+    fn parse_hunk<'a>(input: &'a [u8], arena: &'a ByteArena) -> Result<(&'a [u8], TextHunk<'a>), ErrorBuilder<'a>> {
+        let mut parser = InputParser::new(input, arena);
+        parser.take_hunk().map(|result| (parser.remain(), result))
+    }
+
+    // Ok hunk
+    let hunk_txt = br#"@@ -100,6 +110,7 @@ place
+ aaa
+ bbb
+ ccc
+-ddd
++eee
++fff
+ ggg
+ hhh
+"#;
+
+    let h = parse_hunk(hunk_txt, &arena).unwrap().1;
+    assert_eq!(h.remove.target_line, 99);
+    assert_eq!(h.add.target_line, 109);
+
+    assert_eq!(&h.add.content[..], [b"aaa\n", b"bbb\n", b"ccc\n", b"eee\n", b"fff\n", b"ggg\n", b"hhh\n"]);
+    assert_eq!(&h.remove.content[..], [b"aaa\n", b"bbb\n", b"ccc\n", b"ddd\n", b"ggg\n", b"hhh\n"]);
+
+    assert_eq!(h.prefix_context, 3);
+    assert_eq!(h.suffix_context, 2);
+
+    assert_eq!(h.function, b"place");
+
+
+    // Too short hunk
+    let hunk_txt = br#"@@ -100,6 +110,7 @@ place
+ aaa
+ bbb
+ ccc
+"#;
+    assert_parse_error!(take_hunk, hunk_txt,
+                        ParseError::UnexpectedEndOfFile);
+
+
+    // Bad line in hunk (nonsense)
+    let hunk_txt = br#"@@ -100,6 +110,7 @@ place
+ aaa
+ bbb
+ ccc
+xxxxx
+"#;
+    assert_parse_error!(take_hunk, hunk_txt,
+                        ParseError::BadLineInHunk("xxxxx".to_string()));
+
+
+    // Bad line in hunk (unexpected '+', '-' or ' ')
+    let hunk_txt = br#"@@ -100,3 +110,2 @@ place
+ aaa
+-bbb
+-ccc
+ ddd
+"#;
+    assert_parse_error!(take_hunk, hunk_txt,
+                        ParseError::BadLineInHunk(" ddd".to_string()));
+
+    // Invalid hunk header
+    assert_parse_error!(take_hunk, b"@@ - invalid\n",
+                        ParseError::BadHunkHeader("@@ - invalid".to_string()));
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_hunks() {
+    let arena = ByteArena::new();
+
+    fn parse_hunks<'a>(input: &'a [u8], arena: &'a ByteArena) -> Result<(&'a [u8], HunksVec<'a>), ErrorBuilder<'a>> {
+        let mut parser = InputParser::new(input, arena);
+        parser.take_hunks().map(|result| (parser.remain(), result))
+    }
+
+    let hunks_txt = br#"@@ -100,3 +110,3 @@ place1
+ aaa
+-bbb
++ccc
+ ddd
+@@ -200,3 +210,3 @@ place2
+ mmm
+-nnn
++ooo
+ ppp
+Some other line...
+Other content.
+"#;
+
+    let hs = parse_hunks(hunks_txt, &arena).unwrap().1;
+    assert_eq!(hs.len(), 2);
+
+    assert_eq!(hs[0].remove.target_line, 99);
+    assert_eq!(hs[1].remove.target_line, 199);
+
+    assert_eq!(hs[0].function, b"place1");
+    assert_eq!(hs[1].function, b"place2");
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_binary_hunk_header() {
+    use GitBinaryMethod::*;
+
+    let h = GitBinaryHunkHeader {
+        method: GitBinaryLiteral,
+        length: 39,
+    };
+
+    assert_parsed!(take_binary_hunk_header, b"literal 39\n", h);
+    assert_parsed!(take_binary_hunk_header, b"literal 39 random garbage\n", h);
+    assert_parsed!(take_binary_hunk_header, b"literal 39all non-digits ignored\n", h);
+
+    let h = GitBinaryHunkHeader {
+        method: GitBinaryDelta,
+        length: 524,
+    };
+
+    assert_parsed!(take_binary_hunk_header, b"delta 524\n", h);
+    assert_parsed!(take_binary_hunk_header, b"delta 524 random garbage\n", h);
+    assert_parsed!(take_binary_hunk_header, b"delta 524bla ble bli\n", h);
+
+    // The end of line is mandatory
+    assert_parse_error!(take_binary_hunk_header, b"literal 39",
+                        ParseError::UnexpectedEndOfFile);
+    assert_parse_error!(take_binary_hunk_header, b"delta 524",
+                        ParseError::UnexpectedEndOfFile);
+    assert_parse_error!(take_binary_hunk_header, b"unknown-method 40\n",
+                        ParseError::UnsupportedMetadata(
+                            "unknown-method 40".to_string()
+                        ));
+    assert_parse_error!(take_binary_hunk_header, b"\n",
+                        ParseError::UnexpectedEndOfLine("".to_string()));
+    assert_parse_error!(take_binary_hunk_header, b"",
+                        ParseError::UnexpectedEndOfFile);
+}
+
+#[cfg(test)]
+#[test]
+fn test_parse_binary_hunk() {
+    use GitBinaryMethod::*;
+
+    let hunk_txt = br#"literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+
+"#;
+    let hunk_parsed = GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryLiteral,
+            length: 14,
+        },
+        payload: s!(b"hello\x00\x01\x02world\n"),
+        encoded: b"Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^\n\n",
+    };
+    assert_parsed!(take_binary_hunk, hunk_txt, hunk_parsed);
+
+    // Missing final end of line
+    let hunk_txt = br#"literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+"#;
+    let hunk_parsed = GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryLiteral,
+            length: 14,
+        },
+        payload: s!(b"hello\x00\x01\x02world\n"),
+        encoded: b"Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^\n",
+    };
+    assert_parsed!(take_binary_hunk, hunk_txt, hunk_parsed);
+
+    // Missing both ends of line
+    let hunk_txt = br#"literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::UnexpectedEndOfFile);
+
+    // Line starting with an invalid byte length specification
+    let hunk_txt = br#"literal 14
+-wrong byte length
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadLineInHunk("-wrong byte length".to_string()));
+
+    // Invalid base85 encoding
+    let hunk_txt = br#"literal 14
+Ax
+"#;
+    let Err(decode_err) = base85::decode(b"x") else {
+        unreachable!("decode must fail")
+    };
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadGitBinaryEncoding("Ax".to_string(), decode_err));
+
+    let hunk_txt = br#"literal 14
+E,.-xx
+"#;
+    let Err(decode_err) = base85::decode(b",.-xx") else { unreachable!("decode must fail") };
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadGitBinaryEncoding("E,.-xx".to_string(), decode_err));
+
+    // Byte length too big
+    let hunk_txt = br#"literal 14
+z00000
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadLineInHunk("z00000".to_string()));
+
+    // Byte length too small (4 filler bytes)
+    let hunk_txt = br#"literal 14
+D0000011111
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadLineInHunk("D0000011111".to_string()));
+
+    // Corrupt compressed data header (invalid FCHECK)
+    let hunk_txt = br#"literal 14
+Vcmm5v&B@7UU}P%KFUm>b0stY>1WEt^
+"#;
+    let Err(decompress_err) = inflate::inflate_bytes_zlib(b"\x78\x02") else {
+        unreachable!("inflate must fail");
+    };
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadCompression("Vcmm5v&B@7UU}P%KFUm>b0stY>1WEt^".to_string(),
+                                                   decompress_err));
+
+    // Decompressed size greater than header size
+    let hunk_txt = br#"literal 10
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadGitBinaryLength("literal 10".to_string()));
+
+    // Decompressed size less than header size
+    let hunk_txt = br#"literal 50
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+"#;
+    assert_parse_error!(take_binary_hunk, hunk_txt,
+                        ParseError::BadGitBinaryLength("literal 50".to_string()));
+}
+
+#[cfg(test)]
+fn expect_text_hunks<'patch, 'arena>(file_patch: &'patch FilePatch<'arena>)
+                                     -> &'patch HunksVec<'arena>
+{
+    if let PatchContent::Text { hunks } = &file_patch.content {
+        hunks
+    } else {
+        panic!("Expected PatchContent::Text, got this:\n{:?}", file_patch.content);
     }
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_filepatch() {
-    fn parse_filepatch<'a>(bytes: &'a [u8], want_header: bool)
+    let arena = ByteArena::new();
+
+    fn parse_filepatch<'a>(bytes: &'a [u8], arena: &'a ByteArena, want_header: bool)
         -> Result<(&'a [u8], FilePatch<'a>, Vec<String>), ErrorBuilder<'a>>
     {
-        let mut parser = InputParser::new(bytes);
+        let mut parser = InputParser::new(bytes, arena);
         parser.take_filepatch(want_header).map(|result| (result.0, result.1, parser.warnings))
     }
 
@@ -1694,7 +1970,7 @@ Some other line...
 Other content.
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1707,8 +1983,9 @@ Other content.
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
     // Regular filepatch with a funny new name
     let filepatch_txt = br#"garbage1
@@ -1725,7 +2002,7 @@ Some other line...
 Other content.
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1738,8 +2015,9 @@ Other content.
     assert_eq!(file_patch.new_filename(), None);
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
     // Creating filepatch
     let filepatch_txt = br#"garbage1
@@ -1753,7 +2031,7 @@ garbage3
 +ccc
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1766,8 +2044,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(&file_patch.hunks[0].add.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(&hunks[0].add.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
 
 
     // Creating filepatch without /dev/null
@@ -1782,7 +2061,7 @@ garbage3
 +ccc
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1795,8 +2074,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(&file_patch.hunks[0].add.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(&hunks[0].add.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
 
 
     // Deleting filepatch
@@ -1811,7 +2091,7 @@ garbage3
 -ccc
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1824,8 +2104,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), None);
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(&file_patch.hunks[0].remove.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(&hunks[0].remove.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
 
 
     // Deleting filepatch without /dev/null
@@ -1840,7 +2121,7 @@ garbage3
 -ccc
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1853,8 +2134,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(&file_patch.hunks[0].remove.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(&hunks[0].remove.content[..], [s!(b"aaa\n"), s!(b"bbb\n"), s!(b"ccc\n")]);
 
 
     // Renaming filepatch
@@ -1878,7 +2160,7 @@ Some other line...
 Other content.
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1891,7 +2173,8 @@ Other content.
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 0);
 
 
     // Renaming filepatch at the end of file
@@ -1905,7 +2188,7 @@ rename to filename2
 +++ filename2
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1918,7 +2201,8 @@ rename to filename2
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 0);
 
 
     // Renaming filepatch without +++ ---, with hunk
@@ -1935,7 +2219,7 @@ rename to filename2
  ddd
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1948,7 +2232,8 @@ rename to filename2
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
 
 
     // Garbage that looks like metadata
@@ -1964,7 +2249,7 @@ garbage3
  ppp
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -1977,8 +2262,9 @@ garbage3
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
 
     // Garbage that looks like metadata just before a diff --git line
@@ -1995,7 +2281,7 @@ diff --git filename1 filename1
  ppp
 "#;
 
-    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, true).unwrap();
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
     assert!(warnings.is_empty());
 
     assert_lines_eq!(header, [
@@ -2008,11 +2294,12 @@ diff --git filename1 filename1
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), None);
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
 
-    // Unsupported metadata
+    // GIT binary patch using SHA-1
     let filepatch_txt = br#"garbage1
 garbage2
 garbage3
@@ -2027,19 +2314,92 @@ Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
 
 "#;
 
-    let ret = parse_filepatch(filepatch_txt, false);
-    match ret {
-        Err(error) => {
-            assert_eq!(ParseError::from(error),
-                       ParseError::UnsupportedMetadata(
-                           "GIT binary patch".to_string()
-                       ));
-        }
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
+    assert!(warnings.is_empty());
 
-        _ => {
-            panic!("Got unexpected success when parsing patch with unsupported metadata!");
-        }
-    }
+    assert_lines_eq!(header, [
+        "garbage1",
+        "garbage2",
+        "garbage3"]);
+
+    assert_eq!(file_patch.kind(), FilePatchKind::Modify);
+    assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("a/file.bin"))));
+    assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("b/file.bin"))));
+    assert_eq!(file_patch.old_hash(), Some(s!(b"4f6340ecfcf2c5a07a82cdf3bb1cb0998cb44a10")));
+    assert_eq!(file_patch.new_hash(), Some(s!(b"18a5131a2bb4ae812d9e7933e71690306c676487")));
+    assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
+    assert_eq!(file_patch.new_permissions(), None);
+    assert_eq!(file_patch.hunks().len(), 0);
+    let PatchContent::GitBinary{ forward, reverse } = file_patch.content else {
+        panic!("Expected PatchContent::GitBinary, got this:\n{:?}", file_patch.content);
+    };
+    assert_eq!(forward, GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryMethod::GitBinaryLiteral,
+            length: 39,
+        },
+        payload: b"hello\x00\x01\x02WORLD-changed\xff\xfe\nmore bytes here",
+        encoded: b"ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>\n\n",
+    });
+    assert_eq!(reverse, Some(GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryMethod::GitBinaryLiteral,
+            length: 14,
+        },
+        payload: b"hello\x00\x01\x02world\n",
+        encoded: b"Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^\n\n",
+    }));
+
+    // GIT binary patch using SHA-256
+    let filepatch_txt = br#"garbage1
+garbage2
+garbage3
+diff --git a/file.bin b/file.bin
+index a19f34ed3fad533ee43bee64ab964095e2c7649e5c42c35b2cfca48f3f2cf1f3..ac1bbed09ed708d288c2a7a7cfc2e84038a724e686e2056a15a11b51577464e7 100644
+GIT binary patch
+literal 39
+ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>
+
+literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+
+"#;
+
+    let (header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, true).unwrap();
+    assert!(warnings.is_empty());
+
+    assert_lines_eq!(header, [
+        "garbage1",
+        "garbage2",
+        "garbage3"]);
+
+    assert_eq!(file_patch.kind(), FilePatchKind::Modify);
+    assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("a/file.bin"))));
+    assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("b/file.bin"))));
+    assert_eq!(file_patch.old_hash(), Some(s!(b"a19f34ed3fad533ee43bee64ab964095e2c7649e5c42c35b2cfca48f3f2cf1f3")));
+    assert_eq!(file_patch.new_hash(), Some(s!(b"ac1bbed09ed708d288c2a7a7cfc2e84038a724e686e2056a15a11b51577464e7")));
+    assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
+    assert_eq!(file_patch.new_permissions(), None);
+    assert_eq!(file_patch.hunks().len(), 0);
+    let PatchContent::GitBinary{ forward, reverse } = file_patch.content else {
+        panic!("Expected PatchContent::GitBinary, got this:\n{:?}", file_patch.content);
+    };
+    assert_eq!(forward, GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryMethod::GitBinaryLiteral,
+            length: 39,
+        },
+        payload: b"hello\x00\x01\x02WORLD-changed\xff\xfe\nmore bytes here",
+        encoded: b"ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>\n\n",
+    });
+    assert_eq!(reverse, Some(GitBinaryHunk {
+        header: GitBinaryHunkHeader {
+            method: GitBinaryMethod::GitBinaryLiteral,
+            length: 14,
+        },
+        payload: b"hello\x00\x01\x02world\n",
+        encoded: b"Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^\n\n",
+    }));
 
     // Missing filename
     let filepatch_txt = br#"garbage1
@@ -2054,7 +2414,7 @@ garbage3
  ppp
 "#;
 
-    let ret = parse_filepatch(filepatch_txt, false);
+    let ret = parse_filepatch(filepatch_txt, &arena, false);
     match ret {
         Err(error) => {
             assert_eq!(ParseError::from(error),
@@ -2075,10 +2435,12 @@ garbage3
 fn test_parse_filepatch_unix() {
     use std::os::unix::fs::PermissionsExt;
 
-    fn parse_filepatch<'a>(bytes: &'a [u8], want_header: bool)
+    let arena = ByteArena::new();
+
+    fn parse_filepatch<'a>(bytes: &'a [u8], arena: &'a ByteArena, want_header: bool)
         -> Result<(&'a [u8], FilePatch<'a>, Vec<String>), ErrorBuilder<'a>>
     {
-        let mut parser = InputParser::new(bytes);
+        let mut parser = InputParser::new(bytes, arena);
         parser.take_filepatch(want_header).map(|result| (result.0, result.1, parser.warnings))
     }
 
@@ -2096,16 +2458,17 @@ index 12a8d8a..3b7781e 120000
 \ No newline at end of file
 "#;
 
-    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, false).unwrap();
+    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, false).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(file_patch.kind(), FilePatchKind::Modify);
     assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("a/symlink1"))));
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("b/symlink1"))));
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o120000)));
     assert_eq!(file_patch.new_permissions(), None);
-    assert_eq!(file_patch.hunks.len(), 1);
-    assert_eq!(file_patch.hunks[0].remove.content[0], s!(b"target1"));
-    assert_eq!(file_patch.hunks[0].add.content[0], s!(b"target2"));
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].remove.content[0], s!(b"target1"));
+    assert_eq!(hunks[0].add.content[0], s!(b"target2"));
 
     // Mode changing filepatch
     let filepatch_txt = br#"garbage1
@@ -2121,14 +2484,15 @@ new mode 100755
  ddd
 "#;
 
-    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, false).unwrap();
+    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, false).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(file_patch.kind(), FilePatchKind::Modify);
     assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
     assert_eq!(file_patch.new_permissions(), Some(&Permissions::from_mode(0o100755)));
-    assert_eq!(file_patch.hunks.len(), 1);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 1);
 
 
     // Mode changing filepatch without hunks
@@ -2148,14 +2512,15 @@ diff --git filename2 filename2
  ddd
 "#;
 
-    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, false).unwrap();
+    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, false).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(file_patch.kind(), FilePatchKind::Modify);
     assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
     assert_eq!(file_patch.new_permissions(), Some(&Permissions::from_mode(0o100755)));
-    assert_eq!(file_patch.hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 0);
 
 
     // Mode changing filepatch without hunks at the end of file
@@ -2167,67 +2532,22 @@ old mode 100644
 new mode 100755
 "#;
 
-    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, false).unwrap();
+    let (_header, file_patch, warnings) = parse_filepatch(filepatch_txt, &arena, false).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(file_patch.kind(), FilePatchKind::Modify);
     assert_eq!(file_patch.old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patch.old_permissions(), Some(&Permissions::from_mode(0o100644)));
     assert_eq!(file_patch.new_permissions(), Some(&Permissions::from_mode(0o100755)));
-    assert_eq!(file_patch.hunks.len(), 0);
-}
-
-pub fn parse_patch(bytes: &[u8], strip: usize) -> Result<Patch<'_>, ParseError> {
-    let mut parser = InputParser::new(bytes);
-
-    let mut wants_header = true;
-    let mut header = &bytes[..0];
-    let mut file_patches = Vec::<FilePatch>::new();
-
-    loop {
-        // Parse one filepatch at time. If it is the first one, ask it to give us its header as well.
-        let (filepatch_header, mut filepatch) = match parser.take_filepatch(wants_header) {
-            // We got one
-            Ok(header_and_filepatch) => header_and_filepatch,
-
-            // No more filepatches...
-            Err(NoMatch) => break,
-
-            // Actual error
-            Err(err) => {
-                return Err(ParseError::from(err));
-            }
-        };
-
-	// Complain if file type changes
-	if let (Some(old_permissions), Some(new_permissions)) = (filepatch.old_permissions(), filepatch.new_permissions()) {
-	    let old_mode = old_permissions.mode();
-	    let new_mode = new_permissions.mode();
-	    if (old_mode ^ new_mode) & 0o170000 != 0 {
-		return Err(ParseError::BadModeChange(old_mode, new_mode));
-	    }
-	}
-
-        if wants_header {
-            // We take header from the first FilePatch and then we don't want any more
-            header = filepatch_header;
-            wants_header = false;
-        }
-
-        filepatch.strip(strip);
-        file_patches.push(filepatch);
-    }
-
-    Ok(Patch {
-        header,
-        file_patches,
-        warnings: parser.warnings,
-    })
+    let hunks = expect_text_hunks(&file_patch);
+    assert_eq!(hunks.len(), 0);
 }
 
 #[cfg(test)]
 #[test]
 fn test_parse_patch() {
+    let arena = ByteArena::new();
+
     let patch_txt = br#"garbage1
 garbage2
 garbage3
@@ -2251,7 +2571,7 @@ garbage6
 garbage7
 "#;
 
-    let patch = parse_patch(patch_txt, 0).unwrap();
+    let patch = parse_patch(patch_txt, &arena, 0).unwrap();
 
     assert!(patch.warnings.is_empty());
 
@@ -2266,13 +2586,15 @@ garbage7
 
     assert_eq!(file_patches[0].old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patches[0].new_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
-    assert_eq!(file_patches[0].hunks.len(), 1);
-    assert_eq!(file_patches[0].hunks[0].add.content[0], s!(b"mmm\n"));
+    let hunks = expect_text_hunks(&file_patches[0]);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"mmm\n"));
 
     assert_eq!(file_patches[1].old_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
     assert_eq!(file_patches[1].new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
-    assert_eq!(file_patches[1].hunks.len(), 1);
-    assert_eq!(file_patches[1].hunks[0].add.content[0], s!(b"aaa\n"));
+    let hunks = expect_text_hunks(&file_patches[1]);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"aaa\n"));
 
 
     // Renaming filepatches, no +++ ---
@@ -2298,7 +2620,7 @@ rename from filename7
 rename to filename7
 "#;
 
-    let patch = parse_patch(patch_txt, 0).unwrap();
+    let patch = parse_patch(patch_txt, &arena, 0).unwrap();
 
     assert!(patch.warnings.is_empty());
 
@@ -2313,19 +2635,23 @@ rename to filename7
 
     assert_eq!(file_patches[0].old_filename(), Some(&Cow::Owned(PathBuf::from("filename1"))));
     assert_eq!(file_patches[0].new_filename(), Some(&Cow::Owned(PathBuf::from("filename2"))));
-    assert_eq!(file_patches[0].hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patches[0]);
+    assert_eq!(hunks.len(), 0);
 
     assert_eq!(file_patches[1].old_filename(), Some(&Cow::Owned(PathBuf::from("filename3"))));
     assert_eq!(file_patches[1].new_filename(), Some(&Cow::Owned(PathBuf::from("filename4"))));
-    assert_eq!(file_patches[1].hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patches[1]);
+    assert_eq!(hunks.len(), 0);
 
     assert_eq!(file_patches[2].old_filename(), Some(&Cow::Owned(PathBuf::from("filename5"))));
     assert_eq!(file_patches[2].new_filename(), Some(&Cow::Owned(PathBuf::from("filename6"))));
-    assert_eq!(file_patches[2].hunks.len(), 1);
+    let hunks = expect_text_hunks(&file_patches[2]);
+    assert_eq!(hunks.len(), 1);
 
     assert_eq!(file_patches[3].old_filename(), Some(&Cow::Owned(PathBuf::from("filename7"))));
     assert_eq!(file_patches[3].new_filename(), Some(&Cow::Owned(PathBuf::from("filename8"))));
-    assert_eq!(file_patches[3].hunks.len(), 0);
+    let hunks = expect_text_hunks(&file_patches[3]);
+    assert_eq!(hunks.len(), 0);
 
     let patch_txt = br#"Looks like git diff extended headers:
 rename from old name is just garbage, no git
@@ -2337,7 +2663,7 @@ rename from old name is just garbage, no git
  ccc
 "#;
 
-    let patch = parse_patch(patch_txt, 0).unwrap();
+    let patch = parse_patch(patch_txt, &arena, 0).unwrap();
 
     assert!(patch.warnings.is_empty());
 
@@ -2353,10 +2679,11 @@ rename from old name is just garbage, no git
 
     assert_eq!(file_patches[0].old_filename(), Some(&Cow::Owned(PathBuf::from("filename"))));
     assert_eq!(file_patches[0].new_filename(), Some(&Cow::Owned(PathBuf::from("filename"))));
-    assert_eq!(file_patches[0].hunks.len(), 1);
-    assert_eq!(file_patches[0].hunks[0].add.content[0], s!(b"aaa\n"));
-    assert_eq!(file_patches[0].hunks[0].add.content[1], s!(b"bbb\n"));
-    assert_eq!(file_patches[0].hunks[0].add.content[2], s!(b"ccc\n"));
+    let hunks = expect_text_hunks(&file_patches[0]);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].add.content[0], s!(b"aaa\n"));
+    assert_eq!(hunks[0].add.content[1], s!(b"bbb\n"));
+    assert_eq!(hunks[0].add.content[2], s!(b"ccc\n"));
 
     // Misleading garbage line
     let patch_txt = br#"The following is not a patch:
@@ -2392,7 +2719,7 @@ index 0123456789ab..cdefedcba987 100644
  }
 "#;
 
-    let patch = parse_patch(patch_txt, 0).unwrap();
+    let patch = parse_patch(patch_txt, &arena, 0).unwrap();
 
     assert!(patch.warnings.is_empty());
 
@@ -2409,7 +2736,7 @@ index 0123456789ab..cdefedcba987 100644
  ppp
 garbage with no EOL"#;
 
-    let patch = parse_patch(filepatch_txt, 0).unwrap();
+    let patch = parse_patch(filepatch_txt, &arena, 0).unwrap();
     assert!(patch.warnings.iter().fold(false, |found, item|
 				       found || item.contains("unexpectedly ends")));
 
@@ -2431,7 +2758,7 @@ garbage with no EOL"#;
  ppp
 "#;
 
-    let patch = parse_patch(filepatch_txt, 0).unwrap();
+    let patch = parse_patch(filepatch_txt, &arena, 0).unwrap();
     assert!(patch.warnings.iter().fold(false, |found, item|
 				       found || item.contains("ignored hunk")));
 
@@ -2449,7 +2776,7 @@ index f525151..97fb028
 \ No newline at end of file
 "#;
 
-    let patch = parse_patch(filepatch_txt, 1);
+    let patch = parse_patch(filepatch_txt, &arena, 1);
     match patch {
 	Err(error) =>
 	    assert_eq!(error, ParseError::BadModeChange(0o100644, 0o120000)),
@@ -2469,7 +2796,7 @@ mod tests {
         let data = include_bytes!("../../../../testdata/big.patch");
 
         b.iter(|| {
-            black_box(parse_patch(data, 1).unwrap());
+            black_box(parse_patch(data, &arena, 1).unwrap());
         });
     }
 }

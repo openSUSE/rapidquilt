@@ -17,6 +17,7 @@ use std::path::Path;
 use colored::*;
 use anyhow::Result;
 use libpatch::analysis::{AnalysisSet, Note, NoteSeverity, fn_analysis_note_noop};
+use libpatch::ByteArena;
 use libpatch::modified_file::ModifiedFile;
 
 use libpatch::patch::{
@@ -37,7 +38,8 @@ use crate::apply::{Verbosity, prefix_hint, prefix_warning};
 /// Try if the patch would apply with some fuzz. It doesn't do any permanent changes.
 pub fn test_apply_with_fuzzes<H: BuildHasher>(
     patch_status: &PatchStatus,
-    modified_files: &HashMap<Cow<Path>, ModifiedFile, H>)
+    modified_files: &HashMap<Cow<Path>, ModifiedFile, H>,
+    byte_arena: &ByteArena)
     -> Option<usize>
 {
     let file = modified_files.get(&patch_status.final_filename).unwrap(); // NOTE(unwrap): It must be there, otherwise we got bad modified_files, which would be bug.
@@ -59,7 +61,7 @@ pub fn test_apply_with_fuzzes<H: BuildHasher>(
         // Make another copy for test application
         let mut file = file.clone();
 
-        let report = patch_status.file_patch.apply(&mut file, PatchDirection::Forward, fuzz, &AnalysisSet::default(), &fn_analysis_note_noop);
+        let report = patch_status.file_patch.apply(&mut file, byte_arena, PatchDirection::Forward, fuzz, &AnalysisSet::default(), &fn_analysis_note_noop);
 
         if report.ok() {
             return Some(fuzz);
@@ -72,7 +74,8 @@ pub fn test_apply_with_fuzzes<H: BuildHasher>(
 pub fn test_apply_after_reverting_other<H: BuildHasher>(
     failed_patch_status: &PatchStatus,
     suspect_patch_status: &PatchStatus,
-    modified_files: &HashMap<Cow<Path>, ModifiedFile, H>)
+    modified_files: &HashMap<Cow<Path>, ModifiedFile, H>,
+    byte_arena: &ByteArena)
     -> bool
 {
     let file = modified_files.get(&failed_patch_status.final_filename).unwrap(); // NOTE(unwrap): It must be there, otherwise we got bad modified_files, which would be bug.
@@ -84,14 +87,14 @@ pub fn test_apply_after_reverting_other<H: BuildHasher>(
     failed_patch_status.file_patch.rollback(&mut file, PatchDirection::Forward, &failed_patch_status.report);
 
     // Revert the suspect
-    let revert_report = suspect_patch_status.file_patch.apply(&mut file, PatchDirection::Revert, suspect_patch_status.report.max_fuzz(), &AnalysisSet::default(), &fn_analysis_note_noop);
+    let revert_report = suspect_patch_status.file_patch.apply(&mut file, byte_arena, PatchDirection::Revert, suspect_patch_status.report.max_fuzz(), &AnalysisSet::default(), &fn_analysis_note_noop);
     if revert_report.failed() {
         // If we couldn't even revert the suspect, we can't test anything
         return false;
     }
 
     // Try to apply our failed patch again
-    let apply_report = failed_patch_status.file_patch.apply(&mut file, PatchDirection::Forward, failed_patch_status.report.max_fuzz(), &AnalysisSet::default(), &fn_analysis_note_noop);
+    let apply_report = failed_patch_status.file_patch.apply(&mut file, byte_arena, PatchDirection::Forward, failed_patch_status.report.max_fuzz(), &AnalysisSet::default(), &fn_analysis_note_noop);
 
     // Report whether it would apply ok now
     apply_report.ok()
@@ -104,6 +107,7 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
     broken_patch_index: usize,
     applied_patches: &Vec<PatchStatus<'arena, '_>>,
     modified_files: &HashMap<Cow<'arena, Path>, ModifiedFile, H>,
+    byte_arena: &'arena ByteArena,
     writer: &mut W)
     -> Result<()>
 {
@@ -133,6 +137,10 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
                         }
                     }
 
+                    HunkApplyReport::AppliedGitBinary{ .. } => {
+                        write!(writer, "{} (GIT binary)", "OK".bright_green().bold())?;
+                    }
+
                     HunkApplyReport::Failed(reason) => {
                         write!(writer, "{}", "FAILED ".bright_red().bold())?;
 
@@ -153,6 +161,15 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
 
                             HunkApplyFailureReason::MisorderedHunks =>
                                 Some("Misordered hunks! The hunk would modify content before (or overlapping) some previous hunk."),
+
+                            HunkApplyFailureReason::MissingGitBinaryReverseHunk =>
+                                Some("Can not reverse-apply a GIT binary patch without the reverse hunk."),
+
+                            HunkApplyFailureReason::BadGitHash =>
+                                Some("Object hash in the index line missing, invalid length, or does not match data."),
+
+                            HunkApplyFailureReason::BadGitDelta =>
+                                Some("Invalid data in a delta-encoded GIT binary patch."),
                         };
 
                         if let Some(reason_str) = reason_str {
@@ -187,7 +204,7 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
                     // TODO: Follow thru renames?
 
                     if other_patch_status.target_filename == patch_status.target_filename {
-                        let is_suspect = test_apply_after_reverting_other(patch_status, other_patch_status, modified_files);
+                        let is_suspect = test_apply_after_reverting_other(patch_status, other_patch_status, modified_files, byte_arena);
 
                         other_patches.push((other_patch_status.patch_filename, is_suspect));
                     }
@@ -195,7 +212,7 @@ pub fn analyze_patch_failure<'arena, H: BuildHasher, W: Write>(
 
                 // Fuzz hint
                 writeln!(writer)?;
-                if let Some(working_fuzz) = test_apply_with_fuzzes(patch_status, modified_files) {
+                if let Some(working_fuzz) = test_apply_with_fuzzes(patch_status, modified_files, byte_arena) {
                     write!(writer, "    {} Patch would apply on this file with fuzz {}", prefix_hint(), working_fuzz)?;
                 } else {
                     write!(writer, "    {} Patch would not apply on this file with any fuzz", prefix_hint())?;

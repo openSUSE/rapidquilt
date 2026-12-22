@@ -11,3 +11,5 @@ mod util;
 
 #[cfg(test)]
 mod tests;
+
+pub use util::byte_arena::ByteArena;

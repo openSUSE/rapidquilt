@@ -104,6 +104,24 @@ impl<'a> PatchWriter for TextHunk<'a> {
     }
 }
 
+impl PatchHeaderWriter for GitBinaryHunkHeader {
+    fn write_header_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
+        let method = match self.method {
+            GitBinaryMethod::GitBinaryLiteral => "literal",
+            GitBinaryMethod::GitBinaryDelta => "delta",
+        };
+        writeln!(writer, "{} {}", method, self.length)
+    }
+}
+
+impl PatchWriter for GitBinaryHunk<'_> {
+    fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
+        self.header.write_header_to(writer)?;
+        writer.write_all(self.encoded)?;
+        Ok(())
+    }
+}
+
 
 fn write_file_patch_header_to<'a, W: Write>(filepatch: &FilePatch<'a>, writer: &mut W) -> Result<(), io::Error> {
     // TODO: Currently we are writing patches with `strip` level 0, which is exactly
@@ -178,8 +196,20 @@ impl<'a> PatchWriter for FilePatch<'a> {
     fn write_to<W: Write>(&self, writer: &mut W) -> Result<(), io::Error> {
         write_file_patch_header_to(self, writer)?;
 
-        for hunk in &self.hunks {
-            hunk.write_to(writer)?;
+        match &self.content {
+            PatchContent::Text{ hunks } => {
+                for hunk in hunks {
+                    hunk.write_to(writer)?;
+                }
+            }
+
+            PatchContent::GitBinary{ forward, reverse } => {
+                writer.write_all(b"GIT binary patch\n")?;
+                forward.write_to(writer)?;
+                if let Some(reverse) = reverse {
+                    reverse.write_to(writer)?;
+                }
+            }
         }
 
         Ok(())
@@ -194,9 +224,23 @@ impl<'a> PatchRejWriter for FilePatch<'a> {
 
         write_file_patch_header_to(self, writer)?;
 
-        for (hunk, report) in self.hunks.iter().zip(report.hunk_reports()) {
-            if let HunkApplyReport::Failed(..) = report {
-                hunk.write_to(writer)?;
+        match &self.content {
+            PatchContent::Text{ hunks } => {
+                for (hunk, report) in hunks.iter().zip(report.hunk_reports()) {
+                    if let HunkApplyReport::Failed(..) = report {
+                        hunk.write_to(writer)?;
+                    }
+                }
+            }
+
+            PatchContent::GitBinary{ forward, reverse } => {
+                if let Some(HunkApplyReport::Failed(_)) = report.hunk_reports().first() {
+                    writer.write_all(b"GIT binary patch\n")?;
+                    forward.write_to(writer)?;
+                    if let Some(reverse) = reverse {
+                        reverse.write_to(writer)?;
+                    }
+                }
             }
         }
 

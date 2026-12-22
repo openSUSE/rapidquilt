@@ -8,6 +8,7 @@ use crate::analysis::{AnalysisSet, fn_analysis_note_noop};
 use crate::modified_file::ModifiedFile;
 use crate::patch::PatchDirection;
 use crate::patch::unified::parser::parse_patch;
+use crate::ByteArena;
 
 
 #[cfg(test)]
@@ -25,9 +26,10 @@ fn all_files() -> Result<()> {
         eprintln!("Testing patch {}", path.display());
 
         // Load and parse the patch
+        let arena = ByteArena::new();
         let patch_data = fs::read(&path)?;
         let strip = 0;
-        let patch = parse_patch(&patch_data, strip)?;
+        let patch = parse_patch(&patch_data, &arena, strip)?;
 
         // Parse our special headers
         let mut fuzz = 0;
@@ -58,7 +60,7 @@ fn all_files() -> Result<()> {
         let mut modified_file = ModifiedFile::new(&file, true, None);
 
         // Patch it
-        let report = file_patch.apply(&mut modified_file, PatchDirection::Forward, fuzz, &AnalysisSet::default(), &fn_analysis_note_noop);
+        let report = file_patch.apply(&mut modified_file, &arena, PatchDirection::Forward, fuzz, &AnalysisSet::default(), &fn_analysis_note_noop);
 
         // Check if it failed when shouldn't or succeeded when it was expected to fail
         let error_file = path.with_extension("error");

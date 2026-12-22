@@ -16,6 +16,7 @@ use anyhow::{Context, Result};
 use seahash::SeaHasher;
 
 use libpatch::analysis::{AnalysisSet, Note};
+use libpatch::ByteArena;
 use libpatch::modified_file::ModifiedFile;
 use libpatch::patch::{FilePatchApplyReport, PatchDirection, FilePatch, Patch};
 use libpatch::patch::unified::writer::PatchRejWriter;
@@ -382,7 +383,7 @@ pub struct PatchStatus<'arena, 'config> {
     pub final_filename: Cow<'arena, Path>,
 
     /// Report from `FilePatch::apply`
-    pub report: FilePatchApplyReport,
+    pub report: FilePatchApplyReport<'arena>,
 
     /// The filename of the patch file, e.g. "blabla.patch"
     pub patch_filename: &'config Path,
@@ -486,6 +487,7 @@ impl<'arena, 'config> AppliedState<'arena, 'config> {
         index: usize,
         file_patch: FilePatch<'arena>,
         arena: &'arena dyn Arena,
+	byte_arena: &'arena ByteArena,
         analyses: &AnalysisSet,
         fn_analysis_note: &dyn Fn(&dyn Note, &FilePatch))
         -> Result<bool>
@@ -569,7 +571,7 @@ impl<'arena, 'config> AppliedState<'arena, 'config> {
         };
 
         // Apply the `FilePatch` on it.
-        let report = file_patch.apply(file, direction, config.fuzz, analyses, fn_analysis_note);
+        let report = file_patch.apply(file, byte_arena, direction, config.fuzz, analyses, fn_analysis_note);
 
         let report_ok = report.ok();
 

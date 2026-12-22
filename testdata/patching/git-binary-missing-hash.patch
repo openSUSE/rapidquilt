@@ -1,0 +1,18 @@
+From 13b33df57b9f8d5c3e4402903c33846842e2704d Tue Dec 1 00:00:00 2001
+From: Petr Tesarik <ptesarik@suse.com>
+Date: Tue, 1 Dec 2026 11:35:38 +0100
+Subject: Missing index line in a GIT binary patch
+
+The index line is missing entirely, so there are no hashes.
+
+diff --git file.in git-binary-missing-hash.out
+GIT binary patch
+literal 39
+ucmc~u&B@7UU}OsS5At!*P0mQnOHWPt|Bov-zbI89sj?)sSRo^|C=~z=iw;}>
+
+literal 14
+Vcmc~u&B@7UU}P%KFUm>b0stY>1WEt^
+
+
+-- 
+2.56.1

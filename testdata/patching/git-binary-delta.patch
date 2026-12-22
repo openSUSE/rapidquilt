@@ -1,0 +1,20 @@
+From 13b33df57b9f8d5c3e4402903c33846842e2704d Tue Dec 1 00:00:00 2001
+From: Petr Tesarik <ptesarik@suse.com>
+Date: Tue, 1 Dec 2026 11:35:38 +0100
+Subject: Modify a binary file
+
+---
+binary.in | Bin 14 -> 16 bytes
+ 1 file changed, 0 insertions(+), 0 deletions(-)
+
+diff --git binary.in git-binary-delta.out
+index af5626b4a114abcb82d63db7c8082c3c4756e51b..c62237e82222b334d66609de729920b6d3ea9a3f 100644
+GIT binary patch
+delta 13
+Uc%0)CV0X{YPf4mwoyf`w02Z_ZjsO4v
+
+delta 11
+Sc$^d9WA#YQ$;qF{&Itexp#r%8
+
+-- 
+2.56.1
