@@ -70,7 +70,11 @@ use crate::apply::diagnostics::*;
 use crate::arena::Arena;
 
 use libpatch::analysis::{AnalysisSet, Note};
-use libpatch::patch::{PatchDirection, FilePatch};
+use libpatch::patch::{
+    FilePatch,
+    FilePatchApplyParams,
+    PatchDirection,
+};
 use libpatch::patch::unified::parser::parse_patch;
 use libpatch::ByteArena;
 
@@ -183,12 +187,17 @@ fn apply_worker<'arena, 'config>(
         };
 
         // Try to apply this one `FilePatch`
+        let params = FilePatchApplyParams {
+            byte_arena,
+            direction: PatchDirection::Forward,
+            max_fuzz: config.fuzz,
+            analyses,
+            fn_analysis_note: &fn_analysis_note,
+        };
         match state.apply_one_file_patch(index,
                                          text_file_patch,
                                          arena,
-                                         byte_arena,
-                                         analyses,
-                                         &fn_analysis_note) {
+                                         &params) {
             Ok(false) => {
                 // Patch failed to apply...
 

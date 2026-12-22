@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::analysis::{AnalysisSet, fn_analysis_note_noop};
 use crate::modified_file::ModifiedFile;
-use crate::patch::PatchDirection;
+use crate::patch::{FilePatchApplyParams, PatchDirection};
 use crate::patch::unified::parser::parse_patch;
 use crate::ByteArena;
 
@@ -25,19 +25,26 @@ fn all_files() -> Result<()> {
 
         eprintln!("Testing patch {}", path.display());
 
+        // Default patch parameters
+        let mut params = FilePatchApplyParams {
+            byte_arena: &ByteArena::new(),
+            direction: PatchDirection::Forward,
+            max_fuzz: 0,
+            analyses: &AnalysisSet::default(),
+            fn_analysis_note: &fn_analysis_note_noop,
+        };
+
         // Load and parse the patch
-        let arena = ByteArena::new();
         let patch_data = fs::read(&path)?;
         let strip = 0;
-        let patch = parse_patch(&patch_data, &arena, strip)?;
+        let patch = parse_patch(&patch_data, params.byte_arena, strip)?;
 
         // Parse our special headers
-        let mut fuzz = 0;
         for header_line in patch.header.split(|&c| c == b'\n') {
             let header_line = String::from_utf8_lossy(header_line);
             match &header_line.splitn(2, ": ").collect::<Vec<_>>()[..] {
                 ["fuzz", fuzz_str] => {
-                    fuzz = fuzz_str.parse()?;
+                    params.max_fuzz = fuzz_str.parse()?;
                 }
                 _ => {}
             }
@@ -60,7 +67,7 @@ fn all_files() -> Result<()> {
         let mut modified_file = ModifiedFile::new(&file, true, None);
 
         // Patch it
-        let report = file_patch.apply(&mut modified_file, &arena, PatchDirection::Forward, fuzz, &AnalysisSet::default(), &fn_analysis_note_noop);
+        let report = file_patch.apply(&mut modified_file, &params);
 
         // Check if it failed when shouldn't or succeeded when it was expected to fail
         let error_file = path.with_extension("error");
